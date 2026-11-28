@@ -12,5 +12,15 @@ ALLOWED_CHANNELS = "C0CLDJ5KKB8"
 #   npx wrangler secret put SLACK_SIGNING_SECRET
 #   npx wrangler secret put SLACK_BOT_TOKEN
 
+# Votes live in KV. Create the namespace once, then uncomment and paste the id:
+#   npx wrangler kv namespace create VOTES
+#
+# [[kv_namespaces]]
+# binding = "VOTES"
+# id = "paste_the_id_here"
+#
+# Without it the bot still posts takes and the buttons still click, but nothing
+# is counted: /health reports "votes:off" and the clicker gets a warning.
+
 [observability]
 enabled = true

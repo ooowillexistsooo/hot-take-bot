@@ -1,14 +1,18 @@
 import { isAllowedChannel, parseAllowedChannels } from "./channels";
+import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
 import { postHotTakePoll } from "./polls";
 import { verifySlackRequest } from "./verify";
+import type { VoteStore } from "./votes";
 
 export interface Env {
-  /** Wrangler secret. App → Basic Information → Signing Secret. */
+  /** Wrangler secret. App -> Basic Information -> Signing Secret. */
   SLACK_SIGNING_SECRET: string;
-  /** Wrangler secret. Bot token with chat:write and reactions:write. */
+  /** Wrangler secret. Bot token with chat:write and channels:history. */
   SLACK_BOT_TOKEN: string;
   /** Plain var, comma-separated channel ids. */
   ALLOWED_CHANNELS?: string;
+  /** KV namespace holding the votes. Optional: buttons work, counting doesn't. */
+  VOTES?: VoteStore;
 }
 
 /** "hot take: <question>" per line, case insensitive. */
@@ -116,7 +120,7 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   if (text.length === 0) {
     return jsonResponse({
       response_type: "ephemeral",
-      text: "Usage: `/hottake <your hot take>` — give me something to vote on.",
+      text: "Usage: `/hottake <your hot take>` - give me something to vote on.",
     });
   }
 
@@ -135,15 +139,77 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   });
 }
 
+/**
+ * Button clicks. Slack posts a form-encoded body with the JSON payload in the
+ * `payload` field and wants an answer within 3 seconds, so the KV write happens
+ * before we reply and the chat.update that repaints the counts after.
+ */
+async function handleInteractions(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const rawBody = await request.text();
+
+  if (!(await verifySlackRequest(request, rawBody, env.SLACK_SIGNING_SECRET))) {
+    return textResponse("invalid signature", 401);
+  }
+
+  const payloadRaw = new URLSearchParams(rawBody).get("payload");
+  if (!payloadRaw) return textResponse("missing payload", 400);
+
+  let payload: BlockActionPayload;
+  try {
+    payload = JSON.parse(payloadRaw) as BlockActionPayload;
+  } catch {
+    return textResponse("invalid payload", 400);
+  }
+
+  if (payload.type !== "block_actions") return jsonResponse({});
+
+  const parsed = parseVoteAction(payload);
+  if (!parsed) {
+    console.error("unreadable vote interaction", {
+      actions: payload.actions,
+      container: payload.container,
+      channel: payload.channel,
+      hasUser: !!payload.user?.id,
+    });
+    return jsonResponse({ text: ":warning: I couldn't read that vote. Try again?" });
+  }
+
+  if (!env.VOTES) {
+    console.warn("VOTES KV namespace is not bound, votes are not being counted");
+  }
+
+  const result = await applyVote(parsed, env.SLACK_BOT_TOKEN, env.VOTES);
+
+  if (result.refresh) {
+    const refresh = result.refresh;
+    ctx.waitUntil(
+      refresh().catch((error: unknown) => {
+        console.error("failed to update vote counts", {
+          channel: parsed.channelId,
+          messageTs: parsed.messageTs,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }),
+    );
+  }
+
+  return jsonResponse({ text: result.text });
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/slack/events") return handleEvent(request, env, ctx);
     if (url.pathname === "/slack/commands") return handleCommand(request, env, ctx);
+    if (url.pathname === "/slack/interactions") return handleInteractions(request, env, ctx);
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return textResponse("hottake-bot ok");
+      return textResponse(`hottake-bot ok - votes:${env.VOTES ? "on" : "off"}`);
     }
 
     return textResponse("not found", 404);
