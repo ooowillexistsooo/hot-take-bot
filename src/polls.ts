@@ -1,13 +1,7 @@
+import { voteBlocks, voteFallbackText } from "./blocks";
 import { slackApi } from "./slack";
 
 export const QUESTION_MAX_LENGTH = 280;
-
-/**
- * Reactions are the poll. They need no Interactivity route and no
- * /slack/interactions handler: two reactions.add calls on the posted message.
- * The names are Slack emoji names (no colons) and must exist in the workspace.
- */
-export const POLL_REACTIONS = ["thumbsup", "thumbsdown"] as const;
 
 export function truncateQuestion(text: string): string {
   const trimmed = text.trim();
@@ -17,14 +11,19 @@ export function truncateQuestion(text: string): string {
 
 export interface PostedPoll {
   channel: string;
+  /** ts of the hot take message. */
   ts: string;
+  /** ts of the threaded reply holding the buttons. */
+  voteTs: string;
   question: string;
 }
 
 /**
- * Posts the take as the bot (so it reads anonymously) and seeds the two vote
- * reactions. Throws with the Slack error name on failure so the caller can log
- * something actionable instead of a silent no-op.
+ * Posts the take as the bot (so it reads anonymously), then posts the vote
+ * buttons as a reply in its thread.
+ *
+ * Throws with the Slack error name on failure so the caller can log something
+ * actionable instead of a silent no-op.
  */
 export async function postHotTakePoll(
   botToken: string,
@@ -33,9 +32,9 @@ export async function postHotTakePoll(
 ): Promise<PostedPoll> {
   const text = truncateQuestion(question);
 
-  const message = await slackApi("chat.postMessage", botToken, {
+  const take = await slackApi("chat.postMessage", botToken, {
     channel: channelId,
-    text: `Hot take: ${text}\nReact :${POLL_REACTIONS[0]}: to agree, :${POLL_REACTIONS[1]}: to disagree.`,
+    text: `Hot take: ${text}`,
     blocks: JSON.stringify([
       {
         type: "section",
@@ -43,36 +42,32 @@ export async function postHotTakePoll(
       },
       {
         type: "context",
-        elements: [
-          {
-            type: "mrkdwn",
-            text: `React :${POLL_REACTIONS[0]}: to agree, :${POLL_REACTIONS[1]}: to disagree.`,
-          },
-        ],
+        elements: [{ type: "mrkdwn", text: "Vote in the thread 👇" }],
       },
     ]),
     unfurl_links: "false",
     unfurl_media: "false",
   });
 
-  const ts = message.ts;
+  const ts = take.ts;
   if (typeof ts !== "string") {
     throw new Error("chat.postMessage returned no ts");
   }
 
-  // Seeding the reactions is best-effort: the message is already up and people
-  // can add the emoji by hand, so one failed seed should not fail the poll.
-  for (const name of POLL_REACTIONS) {
-    try {
-      await slackApi("reactions.add", botToken, {
-        channel: channelId,
-        timestamp: ts,
-        name,
-      });
-    } catch (error) {
-      console.error("reactions.add seed failed", name, error);
-    }
+  const tally = { up: 0, down: 0 };
+  const vote = await slackApi("chat.postMessage", botToken, {
+    channel: channelId,
+    thread_ts: ts,
+    text: voteFallbackText(tally),
+    blocks: JSON.stringify(voteBlocks(ts, tally)),
+    unfurl_links: "false",
+    unfurl_media: "false",
+  });
+
+  const voteTs = vote.ts;
+  if (typeof voteTs !== "string") {
+    throw new Error("chat.postMessage (vote reply) returned no ts");
   }
 
-  return { channel: channelId, ts, question: text };
+  return { channel: channelId, ts, voteTs, question: text };
 }
