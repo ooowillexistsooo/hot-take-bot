@@ -8,7 +8,7 @@ hot take: tabs are better than spaces
 ```
 
 The bot posts the take as itself (so the author stays anonymous) and seeds a
-:thumbsup: / :thumbsdown: reaction pair on it. Voting needs no Interactivity
+:thumbsup: / :thumbsdown: reaction pair on it (may be changed with custom emoji). Voting needs no Interactivity
 request URL: reactions are the poll.
 
 ## Why the old version never replied
