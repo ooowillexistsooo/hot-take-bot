@@ -85,9 +85,12 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
   const question = match[1].trim();
   if (question.length === 0) return textResponse("ok");
 
+  // Reply in the thread of the message that asked for the take.
+  const sourceTs = typeof event.ts === "string" && event.ts.length > 0 ? event.ts : undefined;
+
   // Acknowledge Slack immediately, do the API calls after the response.
   ctx.waitUntil(
-    postHotTakePoll(env.SLACK_BOT_TOKEN, channelId, question).catch((error: unknown) => {
+    postHotTakePoll(env.SLACK_BOT_TOKEN, channelId, question, sourceTs).catch((error: unknown) => {
       console.error("failed to post hot take poll", {
         channel: channelId,
         message: error instanceof Error ? error.message : String(error),

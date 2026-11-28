@@ -7,10 +7,15 @@ upvote/downvote votes. It also exposes `/hottake <something>` as a slash command
 hot take: tabs are better than spaces
 ```
 
-The bot posts the take as itself, so the author stays anonymous, then replies in
-the thread with a :upvote: / :downvote: count line and two buttons. A click
-repaints the counts in place. Clicking the same button again removes your vote,
-clicking the other one switches it, and each person gets one vote per take.
+The bot replies in the thread of the message it saw, with the take, a
+:upvote: / :downvote: count line and two buttons, all in one message. Replying
+instead of posting again keeps the channel readable: the words are already
+there. A click repaints the counts in place. Clicking the same button again
+removes your vote, clicking the other one switches it, and each person gets one
+vote per take.
+
+The `/hottake` command has no message to reply to, so that route posts the poll
+as a new message, from the bot, which is what keeps those takes anonymous.
 
 ## Why the old version never replied
 
@@ -18,8 +23,8 @@ The previous code called `polls.add`, which is not a Slack Web API method
 (there is no poll API). Every poll post failed with `unknown_method`, the throw
 happened inside `ctx.waitUntil(...)`, and Slack had already received its
 `200 ok`, so the bot looked dead while its trigger fired correctly. This version
-posts a normal message plus a reply, and logs every failure instead of
-swallowing it.
+posts a normal message and puts the failure in the logs instead of swallowing
+it.
 
 ## Setup
 
@@ -97,7 +102,8 @@ Then type `hot take: test` in an allowed channel.
 | `POST /slack/interactions` `401` | Interactivity URL is set but the signing secret differs |
 | button click, no `POST /slack/interactions` at all | Interactivity is off in the app config |
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
-| `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the reply was deleted |
+| `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
+| `left alone: the button carried no take text` | vote counted, but the message was not repainted because the click could not carry the take; only older buttons do this |
 
 `GET /health` returns `hottake-bot ok - votes:on` (or `votes:off`), which is the
 cheapest liveness check.
