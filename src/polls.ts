@@ -1,4 +1,4 @@
-import { voteBlocks, voteFallbackText } from "./blocks";
+import { pollBlocks, pollFallbackText } from "./blocks";
 import { slackApi } from "./slack";
 
 export const QUESTION_MAX_LENGTH = 280;
@@ -11,16 +11,21 @@ export function truncateQuestion(text: string): string {
 
 export interface PostedPoll {
   channel: string;
-  /** ts of the hot take message. */
+  /** ts of the bot's reply: it holds the take, the counts and the buttons. */
   ts: string;
-  /** ts of the threaded reply holding the buttons. */
-  voteTs: string;
+  /** ts of the message the bot replied to, when the take came from a message. */
+  threadTs?: string;
   question: string;
 }
 
 /**
- * Posts the take as the bot (so it reads anonymously), then posts the vote
- * buttons as a reply in its thread.
+ * Replies in the thread of the message that asked for the take, with the take,
+ * the counts and the vote buttons in one message. Replying keeps the channel
+ * readable: the original message is already there, so a second top level copy
+ * of the same words is just noise.
+ *
+ * With no threadTs (the /hottake command, which has no source message) the poll
+ * goes out as its own message instead.
  *
  * Throws with the Slack error name on failure so the caller can log something
  * actionable instead of a silent no-op.
@@ -29,45 +34,26 @@ export async function postHotTakePoll(
   botToken: string,
   channelId: string,
   question: string,
+  threadTs?: string,
 ): Promise<PostedPoll> {
   const text = truncateQuestion(question);
+  const tally = { up: 0, down: 0 };
 
-  const take = await slackApi("chat.postMessage", botToken, {
+  const body: Record<string, string> = {
     channel: channelId,
-    text: `Hot take: ${text}`,
-    blocks: JSON.stringify([
-      {
-        type: "section",
-        text: { type: "mrkdwn", text: `:fire: *Hot take:* ${text}` },
-      },
-      {
-        type: "context",
-        elements: [{ type: "mrkdwn", text: "Vote in the thread 👇" }],
-      },
-    ]),
+    text: pollFallbackText(text, tally),
+    blocks: JSON.stringify(pollBlocks(text, tally)),
     unfurl_links: "false",
     unfurl_media: "false",
-  });
+  };
+  if (threadTs) body.thread_ts = threadTs;
 
-  const ts = take.ts;
+  const posted = await slackApi("chat.postMessage", botToken, body);
+
+  const ts = posted.ts;
   if (typeof ts !== "string") {
     throw new Error("chat.postMessage returned no ts");
   }
 
-  const tally = { up: 0, down: 0 };
-  const vote = await slackApi("chat.postMessage", botToken, {
-    channel: channelId,
-    thread_ts: ts,
-    text: voteFallbackText(tally),
-    blocks: JSON.stringify(voteBlocks(ts, tally)),
-    unfurl_links: "false",
-    unfurl_media: "false",
-  });
-
-  const voteTs = vote.ts;
-  if (typeof voteTs !== "string") {
-    throw new Error("chat.postMessage (vote reply) returned no ts");
-  }
-
-  return { channel: channelId, ts, voteTs, question: text };
+  return { channel: channelId, ts, threadTs, question: text };
 }

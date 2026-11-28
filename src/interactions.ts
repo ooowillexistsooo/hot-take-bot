@@ -1,4 +1,4 @@
-import { ACTION_DOWN, ACTION_UP, decodeVoteValue, voteBlocks, voteFallbackText } from "./blocks";
+import { ACTION_DOWN, ACTION_UP, decodeVoteValue, pollBlocks, pollFallbackText } from "./blocks";
 import { slackApi } from "./slack";
 import { recordVote, tallyVotes, type VoteChoice, type VoteOutcome, type VoteStore } from "./votes";
 
@@ -15,10 +15,12 @@ export interface BlockActionPayload {
 export interface ParsedVote {
   choice: VoteChoice;
   channelId: string;
-  /** ts of the threaded reply that holds the buttons. */
+  /** ts of the bot's reply: it holds the take, the counts and the buttons. */
   messageTs: string;
-  /** ts of the hot take itself, the vote keys are scoped to it. */
+  /** the poll the vote belongs to; the same message, unless a button says otherwise. */
   takeTs: string;
+  /** the take text, carried by the button so a repaint can rewrite the message. */
+  question?: string;
   userId: string;
 }
 
@@ -30,14 +32,15 @@ export function parseVoteAction(payload: BlockActionPayload): ParsedVote | null 
 
   const channelId = payload.container?.channel_id ?? payload.channel?.id;
   const messageTs = payload.container?.message_ts ?? payload.message?.ts;
-  const takeTs = decodeVoteValue(typeof action?.value === "string" ? action.value : undefined);
+  const carried = decodeVoteValue(typeof action?.value === "string" ? action.value : undefined);
+  const takeTs = carried?.takeTs ?? messageTs;
   const userId = payload.user?.id;
 
   if (!channelId || !messageTs || !takeTs || !userId) return null;
-  return { choice, channelId, messageTs, takeTs, userId };
+  return { choice, channelId, messageTs, takeTs, question: carried?.question, userId };
 }
 
-function outcomeMessage(outcome: VoteOutcome, choice: VoteChoice): string {
+export function outcomeMessage(outcome: VoteOutcome, choice: VoteChoice): string {
   switch (outcome) {
     case "counted":
       return `:${choice === "up" ? "upvote" : "downvote"}: Vote counted.`;
@@ -53,7 +56,7 @@ function outcomeMessage(outcome: VoteOutcome, choice: VoteChoice): string {
 export interface ApplyVoteResult {
   /** Ephemeral text for the clicker. */
   text: string;
-  /** Rewrites the counts on the buttons message; run it after responding. */
+  /** Rewrites the counts on the poll message; run it after responding. */
   refresh: (() => Promise<void>) | null;
 }
 
@@ -69,11 +72,22 @@ export async function applyVote(
   botToken: string,
   store: VoteStore | undefined,
 ): Promise<ApplyVoteResult> {
-  const { choice, channelId, messageTs, takeTs, userId } = parsed;
+  const { choice, channelId, messageTs, takeTs, question, userId } = parsed;
   const outcome = await recordVote(store, channelId, takeTs, userId, choice);
   const text = outcomeMessage(outcome, choice);
 
   if (outcome === "unavailable") return { text, refresh: null };
+
+  if (!question) {
+    // Without the take text a repaint would wipe the take off the message, so
+    // leave it alone. Only reachable for a button posted before the take text
+    // travelled with it.
+    console.warn("vote counted but the message was left alone: the button carried no take text", {
+      channel: channelId,
+      messageTs,
+    });
+    return { text, refresh: null };
+  }
 
   return {
     text,
@@ -82,8 +96,8 @@ export async function applyVote(
       await slackApi("chat.update", botToken, {
         channel: channelId,
         ts: messageTs,
-        text: voteFallbackText(tally),
-        blocks: JSON.stringify(voteBlocks(takeTs, tally)),
+        text: pollFallbackText(question, tally),
+        blocks: JSON.stringify(pollBlocks(question, tally, takeTs)),
       });
     },
   };
