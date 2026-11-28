@@ -1,0 +1,16 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "hottake-bot"
+main = "src/worker.ts"
+compatibility_date = "2024-09-23"
+
+# Plain (non-secret) config. Channel ids, comma separated, no spaces needed.
+# Add #hot-take and any other channel the bot may poll in.
+[vars]
+ALLOWED_CHANNELS = "C0CLDJ5KKB8"
+
+# Secrets are NOT set here. Create them once from the project root:
+#   npx wrangler secret put SLACK_SIGNING_SECRET
+#   npx wrangler secret put SLACK_BOT_TOKEN
+
+[observability]
+enabled = true
