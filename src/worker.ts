@@ -1,18 +1,34 @@
 import { isAllowedChannel, parseAllowedChannels } from "./channels";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
 import { postHotTakePoll } from "./polls";
+import {
+  applyReview,
+  parseReviewAction,
+  queueTakeForReview,
+  sendReviewRequests,
+  type ReviewStore,
+} from "./review";
+import {
+  getReviewers,
+  mentionList,
+  parseReviewerInput,
+  saveReviewers,
+} from "./reviewers";
+import { slackApi } from "./slack";
 import { verifySlackRequest } from "./verify";
 import type { VoteStore } from "./votes";
 
 export interface Env {
   /** Wrangler secret. App -> Basic Information -> Signing Secret. */
   SLACK_SIGNING_SECRET: string;
-  /** Wrangler secret. Bot token with chat:write and channels:history. */
+  /** Wrangler secret. Bot token with chat:write, channels:history and im:write. */
   SLACK_BOT_TOKEN: string;
   /** Plain var, comma-separated channel ids. */
   ALLOWED_CHANNELS?: string;
-  /** KV namespace holding the votes. Optional: buttons work, counting doesn't. */
-  VOTES?: VoteStore;
+  /** Plain var, comma-separated reviewer ids. Empty means no review gate. */
+  REVIEWERS?: string;
+  /** KV namespace holding the votes, pending reviews and the reviewer list. */
+  VOTES?: VoteStore & ReviewStore;
 }
 
 /** "hot take: <question>" per line, case insensitive. */
@@ -29,6 +45,89 @@ function textResponse(body: string, status = 200): Response {
   return new Response(body, {
     status,
     headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
+function ephemeral(text: string): Response {
+  return jsonResponse({ response_type: "ephemeral", text });
+}
+
+export interface TakeSubmission {
+  channelId: string;
+  question: string;
+  threadTs?: string;
+  submitterId: string;
+}
+
+/**
+ * The one way a take reaches a channel: straight through when no reviewer is
+ * configured, through review when at least one is.
+ *
+ * Throws only when it cannot even tell the submitter what happened; the caller
+ * logs that.
+ */
+async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
+  const reviewers = await getReviewers(env.VOTES, env.REVIEWERS);
+
+  if (reviewers.length === 0) {
+    await postHotTakePoll(
+      env.SLACK_BOT_TOKEN,
+      submission.channelId,
+      submission.question,
+      submission.threadTs,
+    );
+    return;
+  }
+
+  if (!env.VOTES) {
+    // Reviewers without storage is no gate at all. Posting still beats dropping
+    // the take, but it must not happen quietly.
+    console.error("reviewers are configured but VOTES KV is not bound: posting without review", {
+      reviewers: reviewers.length,
+      channel: submission.channelId,
+    });
+    await postHotTakePoll(
+      env.SLACK_BOT_TOKEN,
+      submission.channelId,
+      submission.question,
+      submission.threadTs,
+    );
+    return;
+  }
+
+  const take = await queueTakeForReview(env.VOTES, submission);
+  const delivery = await sendReviewRequests(env.SLACK_BOT_TOKEN, reviewers, take);
+
+  console.log("take queued for review", {
+    id: take.id,
+    channel: submission.channelId,
+    submitter: submission.submitterId,
+    reviewers: delivery.requested,
+    delivered: delivery.delivered,
+  });
+  if (delivery.failures.length > 0) {
+    console.error("some reviewers could not be reached", { failures: delivery.failures });
+  }
+
+  if (delivery.delivered === 0) {
+    // Nobody saw it, so say so where the submitter is looking instead of
+    // letting the take disappear into the namespace.
+    await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
+      channel: submission.channelId,
+      ...(submission.threadTs ? { thread_ts: submission.threadTs } : {}),
+      text: `:warning: Couldn't reach any of the ${reviewers.length} reviewer(s), so this take wasn't queued. The bot most likely needs the \`im:write\` scope to DM them.`,
+      unfurl_links: "false",
+      unfurl_media: "false",
+    });
+    return;
+  }
+
+  await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
+    channel: submission.channelId,
+    ...(submission.threadTs ? { thread_ts: submission.threadTs } : {}),
+    text: `:hourglass_flowing_sand: Sent to ${delivery.delivered} reviewer(s). It goes out here, anonymously, once one approves.`,
+    unfurl_links: "false",
+    unfurl_media: "false",
   });
 }
 
@@ -87,15 +186,18 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
   // Reply in the thread of the message that asked for the take.
   const sourceTs = typeof event.ts === "string" && event.ts.length > 0 ? event.ts : undefined;
+  const submitterId = typeof event.user === "string" ? event.user : "unknown";
 
   // Acknowledge Slack immediately, do the API calls after the response.
   ctx.waitUntil(
-    postHotTakePoll(env.SLACK_BOT_TOKEN, channelId, question, sourceTs).catch((error: unknown) => {
-      console.error("failed to post hot take poll", {
-        channel: channelId,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }),
+    queueTake(env, { channelId, question, threadTs: sourceTs, submitterId }).catch(
+      (error: unknown) => {
+        console.error("failed to post hot take poll", {
+          channel: channelId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      },
+    ),
   );
 
   return textResponse("ok");
@@ -109,26 +211,50 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   }
 
   const params = new URLSearchParams(rawBody);
-  const channel = params.get("channel_id");
+  const command = (params.get("command") ?? "").trim().toLowerCase();
   const text = (params.get("text") ?? "").trim();
+
+  // The reviewer list is workspace-wide, not per channel, so it skips the
+  // channel allowlist on purpose.
+  if (command === "/hottake-reviewers") return handleReviewersCommand(env, params, text);
+
+  const channel = params.get("channel_id");
 
   const allowed = parseAllowedChannels(env.ALLOWED_CHANNELS);
   if (!channel || !isAllowedChannel(allowed, channel)) {
-    return jsonResponse({
-      response_type: "ephemeral",
-      text: ":no_entry_sign: /hottake is not enabled in this channel. Ask an admin to add this channel id to ALLOWED_CHANNELS.",
-    });
+    return ephemeral(
+      ":no_entry_sign: /hottake is not enabled in this channel. Ask an admin to add this channel id to ALLOWED_CHANNELS.",
+    );
   }
 
   if (text.length === 0) {
-    return jsonResponse({
-      response_type: "ephemeral",
-      text: "Usage: `/hottake <your hot take>` - give me something to vote on.",
-    });
+    return ephemeral("Usage: `/hottake <your hot take>` - give me something to vote on.");
+  }
+
+  const submitterId = params.get("user_id") ?? "unknown";
+  const reviewers = await getReviewers(env.VOTES, env.REVIEWERS);
+
+  if (reviewers.length > 0) {
+    // Held for review, so nothing shows up in the channel and this ephemeral
+    // reply is the only place the submitter learns what happened.
+    ctx.waitUntil(
+      queueTake(env, { channelId: channel, question: text, submitterId }).catch(
+        (error: unknown) => {
+          console.error("failed to queue hottake command for review", {
+            channel,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        },
+      ),
+    );
+
+    return ephemeral(
+      `:hourglass_flowing_sand: Sent to ${reviewers.length} reviewer(s). It posts anonymously once one approves.`,
+    );
   }
 
   ctx.waitUntil(
-    postHotTakePoll(env.SLACK_BOT_TOKEN, channel, text).catch((error: unknown) => {
+    queueTake(env, { channelId: channel, question: text, submitterId }).catch((error: unknown) => {
       console.error("failed to post hottake command poll", {
         channel,
         message: error instanceof Error ? error.message : String(error),
@@ -136,16 +262,89 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
     }),
   );
 
-  return jsonResponse({
-    response_type: "ephemeral",
-    text: ":white_check_mark: Posted anonymously. Vote away!",
-  });
+  return ephemeral(":white_check_mark: Posted anonymously. Vote away!");
+}
+
+/**
+ * `/hottake-reviewers` - who reads a take before it posts.
+ *
+ *   (nothing)                 list them
+ *   add @sam @alex / add U... add people
+ *   remove @sam               remove people
+ *
+ * Only a current reviewer can change the list, otherwise anyone could add
+ * themselves and read every take before it goes out. Emptying it is refused
+ * because that silently removes the gate.
+ */
+async function handleReviewersCommand(
+  env: Env,
+  params: URLSearchParams,
+  text: string,
+): Promise<Response> {
+  const current = await getReviewers(env.VOTES, env.REVIEWERS);
+  const actorId = params.get("user_id") ?? "";
+
+  const [verbRaw, ...rest] = text.split(/\s+/);
+  const verb = (verbRaw ?? "").toLowerCase();
+
+  if (text.length === 0 || verb === "list") {
+    const body =
+      current.length === 0
+        ? ":mag: No reviewers are set, so takes post immediately. Add someone with `/hottake-reviewers add @name`."
+        : `:mag: Takes are reviewed by ${mentionList(current)}.`;
+    return ephemeral(`${body}\n_Change it with \`/hottake-reviewers add @name\` or \`remove @name\`._`);
+  }
+
+  if (verb !== "add" && verb !== "remove") {
+    return ephemeral(
+      "Usage: `/hottake-reviewers` to see the list, `/hottake-reviewers add @name ...`, `/hottake-reviewers remove @name ...`",
+    );
+  }
+
+  if (!current.includes(actorId)) {
+    return ephemeral(":lock: Only a current reviewer can change the reviewer list.");
+  }
+
+  if (!env.VOTES) {
+    return ephemeral(
+      ":warning: Changing the list needs the VOTES KV namespace bound on this worker. Edit `REVIEWERS` in wrangler.toml instead.",
+    );
+  }
+
+  const parsed = parseReviewerInput(rest.join(" "));
+  if (parsed.ids.length === 0) {
+    return ephemeral(
+      ":warning: I didn't find anyone in that. Mention people so Slack sends their ids (`@name`), or paste their ids (`U0123ABCD`).",
+    );
+  }
+
+  const unknownNote =
+    parsed.unknown.length > 0
+      ? `\n_I couldn't resolve: ${parsed.unknown.join(", ")}. Mention them instead of typing the name._`
+      : "";
+
+  const next =
+    verb === "add"
+      ? [...new Set([...current, ...parsed.ids])]
+      : current.filter((id) => !parsed.ids.includes(id));
+
+  if (next.length === 0) {
+    return ephemeral(
+      `:no_entry_sign: That would leave no reviewers, and then takes post without review again. Add someone else first.${unknownNote}`,
+    );
+  }
+
+  await saveReviewers(env.VOTES, next);
+
+  return ephemeral(
+    `:white_check_mark: Takes are now reviewed by ${mentionList(next)}.${unknownNote}`,
+  );
 }
 
 /**
  * Button clicks. Slack posts a form-encoded body with the JSON payload in the
  * `payload` field and wants an answer within 3 seconds, so the KV write happens
- * before we reply and the chat.update that repaints the counts after.
+ * before we reply and the chat.update that repaints the message after.
  */
 async function handleInteractions(
   request: Request,
@@ -169,6 +368,28 @@ async function handleInteractions(
   }
 
   if (payload.type !== "block_actions") return jsonResponse({});
+
+  // Review cards and vote buttons share one interactions URL, so the action id
+  // decides which handler runs.
+  const review = parseReviewAction(payload);
+  if (review) {
+    const result = await applyReview(review, env.SLACK_BOT_TOKEN, env.VOTES);
+
+    if (result.finish) {
+      const finish = result.finish;
+      ctx.waitUntil(
+        finish().catch((error: unknown) => {
+          console.error("failed to finish the review decision", {
+            take: review.id,
+            decision: review.decision,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
+    }
+
+    return jsonResponse({ text: result.text });
+  }
 
   const parsed = parseVoteAction(payload);
   if (!parsed) {
@@ -212,7 +433,10 @@ export default {
     if (url.pathname === "/slack/interactions") return handleInteractions(request, env, ctx);
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return textResponse(`hottake-bot ok - votes:${env.VOTES ? "on" : "off"}`);
+      const reviewers = await getReviewers(env.VOTES, env.REVIEWERS).catch(() => [] as string[]);
+      return textResponse(
+        `hottake-bot ok - votes:${env.VOTES ? "on" : "off"} reviewers:${reviewers.length}`,
+      );
     }
 
     return textResponse("not found", 404);
