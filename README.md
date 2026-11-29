@@ -1,18 +1,18 @@
 # hot-take-bot
 
 A Slack bot on Cloudflare Workers that turns `hot take: <something>` messages into
-upvote/downvote votes. It also exposes `/hottake <something>` as a slash command.
+upvote/mid/downvote votes. It also exposes `/hottake <something>` as a slash command.
 
 ```
 hot take: tabs are better than spaces
 ```
 
-The bot replies in the thread of the message it saw, with the take, a
-:upvote: / :downvote: count line and two buttons, all in one message. Replying
-instead of posting again keeps the channel readable: the words are already
-there. A click repaints the counts in place. Clicking the same button again
-removes your vote, clicking the other one switches it, and each person gets one
-vote per take.
+The bot replies in the thread of the message it saw, with the take, an
+:upvote: / :neutral_face: / :downvote: count line and three buttons, all in one
+message. Replying instead of posting again keeps the channel readable: the words
+are already there. A click repaints the counts in place. Clicking the same button
+again removes your vote, clicking either of the other two switches it, and each
+person gets one vote per take.
 
 The `/hottake` command has no message to reply to, so that route posts the poll
 as a new message, from the bot, which is what keeps those takes anonymous.
@@ -155,12 +155,12 @@ it.
 One KV key per vote, with the choice inside the key:
 
 ```
-vote:<channel>:<take ts>:<up|down>:<user id>
+vote:<channel>:<take ts>:<up|mid|down>:<user id>
 ```
 
-A tally is two prefix lists, no value reads, and switching a vote deletes the old
-key before writing the new one, so a person can never hold both. Listing pages at
-1000 keys, and `tallyVotes` follows the cursor.
+A tally is three prefix lists, no value reads, and switching a vote deletes the
+other keys before writing the new one, so a person can never hold more than one.
+Listing pages at 1000 keys, and `tallyVotes` follows the cursor.
 
 The same namespace holds the review queue and the reviewer list, under their own
 prefixes:

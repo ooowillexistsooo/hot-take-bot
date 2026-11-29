@@ -1,4 +1,10 @@
-import { ACTION_DOWN, ACTION_UP, decodeVoteValue, pollBlocks, pollFallbackText } from "./blocks";
+import {
+  VOTE_ACTION,
+  VOTE_EMOJI,
+  decodeVoteValue,
+  pollBlocks,
+  pollFallbackText,
+} from "./blocks";
 import { slackApi } from "./slack";
 import { recordVote, tallyVotes, type VoteChoice, type VoteOutcome, type VoteStore } from "./votes";
 
@@ -26,8 +32,9 @@ export interface ParsedVote {
 
 export function parseVoteAction(payload: BlockActionPayload): ParsedVote | null {
   const action = payload.actions?.[0];
-  const choice: VoteChoice | null =
-    action?.action_id === ACTION_UP ? "up" : action?.action_id === ACTION_DOWN ? "down" : null;
+  const choice = (Object.keys(VOTE_ACTION) as VoteChoice[]).find(
+    (candidate) => VOTE_ACTION[candidate] === action?.action_id,
+  );
   if (!choice) return null;
 
   const channelId = payload.container?.channel_id ?? payload.channel?.id;
@@ -43,9 +50,9 @@ export function parseVoteAction(payload: BlockActionPayload): ParsedVote | null 
 export function outcomeMessage(outcome: VoteOutcome, choice: VoteChoice): string {
   switch (outcome) {
     case "counted":
-      return `:${choice === "up" ? "upvote" : "downvote"}: Vote counted.`;
+      return `:${VOTE_EMOJI[choice]}: Vote counted.`;
     case "changed":
-      return `:arrows_counterclockwise: Switched your vote to :${choice === "up" ? "upvote" : "downvote"}:.`;
+      return `:arrows_counterclockwise: Switched your vote to :${VOTE_EMOJI[choice]}:.`;
     case "removed":
       return ":wastebasket: Vote removed. Click again to re-vote.";
     case "unavailable":
