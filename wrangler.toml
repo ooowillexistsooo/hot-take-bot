@@ -3,10 +3,20 @@ name = "hottake-bot"
 main = "src/worker.ts"
 compatibility_date = "2024-09-23"
 
-# Plain (non-secret) config. Channel ids, comma separated, no spaces needed.
-# Add #hot-take and any other channel the bot may poll in.
+# Plain (non-secret) config. Ids, comma separated, no spaces needed.
 [vars]
 ALLOWED_CHANNELS = "C0CLDJ5KKB8"
+
+# Who reviews a take before it is posted, comma separated Slack user ids.
+# Everyone here gets a DM with the take and Approve / Reject buttons, and the
+# take only goes out when one of them approves. An empty string turns review off
+# and takes post immediately, which is how the bot worked before.
+#
+# This is the starting list. `/hottake-reviewers add @name` / `remove @name` in
+# Slack writes the list into KV, and from then on that copy wins over this var
+# (so a redeploy will not undo what you set in Slack). Set this back to include
+# someone who has removed themselves from the KV list.
+REVIEWERS = "U0BQJ11VAD7"
 
 # Secrets are NOT set here. Create them once from the project root:
 #   npx wrangler secret put SLACK_SIGNING_SECRET
@@ -19,8 +29,13 @@ ALLOWED_CHANNELS = "C0CLDJ5KKB8"
 binding = "VOTES"
 id = "4b776a8c83504b47a8fe3bf16e392a44"
 #
+# The same namespace also holds the review queue (review:<id>) and the reviewer
+# list (config:reviewers); different prefixes, so no second binding is needed.
+#
 # Without it the bot still posts takes and the buttons still click, but nothing
-# is counted: /health reports "votes:off" and the clicker gets a warning.
+# is counted: /health reports "votes:off" and the clicker gets a warning. With
+# REVIEWERS set and no KV, takes skip review and post directly (and the log says
+# so), because there is nowhere to hold them.
 
 [observability]
 enabled = true
