@@ -4,14 +4,17 @@ import { postHotTakePoll } from "./polls";
 import {
   applyReview,
   parseReviewAction,
+  postReviewRequest,
   queueTakeForReview,
   sendReviewRequests,
   type ReviewStore,
 } from "./review";
 import {
+  getReviewChannel,
   getReviewers,
   mentionList,
   parseReviewerInput,
+  saveReviewChannel,
   saveReviewers,
 } from "./reviewers";
 import { slackApi } from "./slack";
@@ -27,6 +30,12 @@ export interface Env {
   ALLOWED_CHANNELS?: string;
   /** Plain var, comma-separated reviewer ids. Empty means no review gate. */
   REVIEWERS?: string;
+  /**
+   * Plain var, channel id where pending takes are posted for review. Put a
+   * private channel here so the queue stays out of public view. Empty means
+   * DM each reviewer instead.
+   */
+  REVIEW_CHANNEL?: string;
   /** KV namespace holding the votes, pending reviews and the reviewer list. */
   VOTES?: VoteStore & ReviewStore;
 }
@@ -96,6 +105,31 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
   }
 
   const take = await queueTakeForReview(env.VOTES, submission);
+  const reviewChannel = await getReviewChannel(env.VOTES, env.REVIEW_CHANNEL);
+
+  // Nothing is said in the source channel when a take is held. A public
+  // "sent to reviewers" note told the room a take existed, which is the one
+  // thing an anonymous take should not do.
+  if (reviewChannel) {
+    try {
+      await postReviewRequest(env.SLACK_BOT_TOKEN, reviewChannel, take);
+      console.log("take queued for review", {
+        id: take.id,
+        channel: submission.channelId,
+        submitter: submission.submitterId,
+        reviewers: reviewers.length,
+        queue: reviewChannel,
+      });
+      return;
+    } catch (error) {
+      // A channel the bot was never invited to must not eat the take.
+      console.error("could not post the review card to the review channel, trying DMs", {
+        queue: reviewChannel,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   const delivery = await sendReviewRequests(env.SLACK_BOT_TOKEN, reviewers, take);
 
   console.log("take queued for review", {
@@ -104,6 +138,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
     submitter: submission.submitterId,
     reviewers: delivery.requested,
     delivered: delivery.delivered,
+    queue: "dm",
   });
   if (delivery.failures.length > 0) {
     console.error("some reviewers could not be reached", { failures: delivery.failures });
@@ -111,7 +146,8 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
 
   if (delivery.delivered === 0) {
     // Nobody saw it, so say so where the submitter is looking instead of
-    // letting the take disappear into the namespace.
+    // letting the take disappear into the namespace. This is the only message
+    // the gate ever posts in the source channel, and only when it failed.
     await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
       channel: submission.channelId,
       ...(submission.threadTs ? { thread_ts: submission.threadTs } : {}),
@@ -119,16 +155,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       unfurl_links: "false",
       unfurl_media: "false",
     });
-    return;
   }
-
-  await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
-    channel: submission.channelId,
-    ...(submission.threadTs ? { thread_ts: submission.threadTs } : {}),
-    text: `:hourglass_flowing_sand: Sent to ${delivery.delivered} reviewer(s). It goes out here, anonymously, once one approves.`,
-    unfurl_links: "false",
-    unfurl_media: "false",
-  });
 }
 
 async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -236,7 +263,8 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
 
   if (reviewers.length > 0) {
     // Held for review, so nothing shows up in the channel and this ephemeral
-    // reply is the only place the submitter learns what happened.
+    // reply is the only place the submitter learns what happened. It names no
+    // reviewer and no channel, because only the submitter sees it anyway.
     ctx.waitUntil(
       queueTake(env, { channelId: channel, question: text, submitterId }).catch(
         (error: unknown) => {
@@ -249,7 +277,7 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
     );
 
     return ephemeral(
-      `:hourglass_flowing_sand: Sent to ${reviewers.length} reviewer(s). It posts anonymously once one approves.`,
+      ":hourglass_flowing_sand: Sent for review. Nothing shows up here until a reviewer approves it.",
     );
   }
 
@@ -271,6 +299,8 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
  *   (nothing)                 list them
  *   add @sam @alex / add U... add people
  *   remove @sam               remove people
+ *   channel                   post review cards in this channel (private is fine)
+ *   channel off               go back to DMing each reviewer
  *
  * Only a current reviewer can change the list, otherwise anyone could add
  * themselves and read every take before it goes out. Emptying it is refused
@@ -292,12 +322,19 @@ async function handleReviewersCommand(
       current.length === 0
         ? ":mag: No reviewers are set, so takes post immediately. Add someone with `/hottake-reviewers add @name`."
         : `:mag: Takes are reviewed by ${mentionList(current)}.`;
-    return ephemeral(`${body}\n_Change it with \`/hottake-reviewers add @name\` or \`remove @name\`._`);
+    const queue = await getReviewChannel(env.VOTES, env.REVIEW_CHANNEL);
+    const where =
+      queue === undefined
+        ? "Cards go to each reviewer as a DM."
+        : `Cards are posted in <#${queue}>.`;
+    return ephemeral(
+      `${body}\n${where}\n_Change it with \`add @name\`, \`remove @name\`, or \`channel\` (run it in the channel you want).\`_`,
+    );
   }
 
-  if (verb !== "add" && verb !== "remove") {
+  if (verb !== "add" && verb !== "remove" && verb !== "channel") {
     return ephemeral(
-      "Usage: `/hottake-reviewers` to see the list, `/hottake-reviewers add @name ...`, `/hottake-reviewers remove @name ...`",
+      "Usage: `/hottake-reviewers` to see the list, `add @name ...`, `remove @name ...`, or `channel` in a channel to send review cards there (`channel off` for DMs).",
     );
   }
 
@@ -308,6 +345,30 @@ async function handleReviewersCommand(
   if (!env.VOTES) {
     return ephemeral(
       ":warning: Changing the list needs the VOTES KV namespace bound on this worker. Edit `REVIEWERS` in wrangler.toml instead.",
+    );
+  }
+
+  if (verb === "channel") {
+    const target = (rest[0] ?? "").toLowerCase();
+    if (target === "off" || target === "dm" || target === "dms") {
+      await saveReviewChannel(env.VOTES, "");
+      return ephemeral(
+        ":white_check_mark: Review cards go to DMs again, one per reviewer. That needs the `im:write` scope.",
+      );
+    }
+
+    // A slash command only knows the channel it was typed in, so that is the
+    // one it sets. Private channels keep the queue out of public view.
+    const here = params.get("channel_id") ?? "";
+    if (here.length === 0 || here.startsWith("D")) {
+      return ephemeral(
+        ":warning: Run `/hottake-reviewers channel` inside the channel that should hold the review cards.",
+      );
+    }
+
+    await saveReviewChannel(env.VOTES, here);
+    return ephemeral(
+      `:white_check_mark: Review cards will be posted in <#${here}>. Invite the bot to that channel if it is not in there yet, or the cards fall back to DMs.`,
     );
   }
 
@@ -434,8 +495,9 @@ export default {
 
     if (url.pathname === "/" || url.pathname === "/health") {
       const reviewers = await getReviewers(env.VOTES, env.REVIEWERS).catch(() => [] as string[]);
+      const queue = await getReviewChannel(env.VOTES, env.REVIEW_CHANNEL).catch(() => undefined);
       return textResponse(
-        `hottake-bot ok - votes:${env.VOTES ? "on" : "off"} reviewers:${reviewers.length}`,
+        `hottake-bot ok - votes:${env.VOTES ? "on" : "off"} reviewers:${reviewers.length} queue:${queue ?? "dm"}`,
       );
     }
 

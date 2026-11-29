@@ -243,6 +243,28 @@ export async function sendReviewRequests(
   };
 }
 
+/**
+ * Posts one card into the shared review channel.
+ *
+ * A channel beats DMs for two reasons: every reviewer sees the same queue, and
+ * nothing has to go through `conversations.open`, so the gate works without the
+ * `im:write` scope. The bot has to be a member of the channel, which is why the
+ * caller keeps the DM path as a fallback instead of dropping the take.
+ */
+export async function postReviewRequest(
+  botToken: string,
+  channelId: string,
+  take: PendingTake,
+): Promise<void> {
+  await slackApi("chat.postMessage", botToken, {
+    channel: channelId,
+    text: reviewFallbackText(take),
+    blocks: JSON.stringify(reviewBlocks(take)),
+    unfurl_links: "false",
+    unfurl_media: "false",
+  });
+}
+
 // ------------------------------------------------------------- interactions
 
 export interface ParsedReview {
