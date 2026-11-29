@@ -130,7 +130,7 @@ function reviewSummaryBlocks(take: PendingTake): unknown[] {
       elements: [
         {
           type: "mrkdwn",
-          text: `from <@${take.submitterId}> in <#${take.channelId}> - approving posts it there, anonymously, with the vote buttons.`,
+          text: `approving posts it in <#${take.channelId}>, from the bot, with the vote buttons.`,
         },
       ],
     },

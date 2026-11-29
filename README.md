@@ -24,7 +24,9 @@ says so:
 
 1. Someone types `hot take: ...` or runs `/hottake ...`.
 2. The bot stores the take in KV and DMs every reviewer a card with the take,
-   who sent it, which channel it is headed for, and two buttons.
+   which channel it is headed for, and two buttons. The card does not say who
+   sent it: reviewers judge the take, not the person. The submitter id stays in
+   KV and the logs for moderation.
 3. **Approve & post** posts the take in that channel exactly as it would have
    been posted without review: in the thread for a message, as a new bot message
    for `/hottake`. **Reject** drops it and nothing appears in the channel.
