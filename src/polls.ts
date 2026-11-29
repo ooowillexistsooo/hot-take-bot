@@ -109,7 +109,10 @@ export async function listTrackedPolls(
   );
   return polls
     .filter((poll): poll is TrackedPoll => poll !== null)
-    .sort((left, right) => right.createdAt - left.createdAt)
+    .sort(
+      (left, right) =>
+        right.createdAt - left.createdAt || right.ts.localeCompare(left.ts),
+    )
     .slice(0, limit);
 }
 

@@ -30,6 +30,10 @@ function ephemeral(text: string): Response {
   });
 }
 
+function escapeMrkdwn(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 export interface PollReference {
   channel: string;
   ts: string;
@@ -259,7 +263,7 @@ export async function handleAdminCommand(
         polls.map(async (poll) => {
           const tally = await tallyVotes(store, poll.channel, poll.ts);
           const status = poll.closed ? "closed" : "open";
-          return `• \`${poll.ts}\` (${status}) — ${poll.question.slice(0, 100)} [${tally.up}/${tally.mid}/${tally.down}]`;
+          return `- \`${poll.ts}\` (${status}) - ${escapeMrkdwn(poll.question.slice(0, 100))} [${tally.up}/${tally.mid}/${tally.down}]`;
         }),
       );
       return `*Recent polls* (up/mid/down):\n${entries.join("\n")}`;
