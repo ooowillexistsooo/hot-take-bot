@@ -5,6 +5,7 @@ import {
   pollBlocks,
   pollFallbackText,
 } from "./blocks";
+import { getTrackedPoll, refreshTrackedPoll } from "./polls";
 import { slackApi } from "./slack";
 import { recordVote, tallyVotes, type VoteChoice, type VoteOutcome, type VoteStore } from "./votes";
 
@@ -80,10 +81,15 @@ export async function applyVote(
   store: VoteStore | undefined,
 ): Promise<ApplyVoteResult> {
   const { choice, channelId, messageTs, takeTs, question, userId } = parsed;
+  const poll = await getTrackedPoll(store, channelId, takeTs);
+  if (poll?.closed) {
+    return { text: ":no_entry_sign: Voting is closed for this poll.", refresh: null };
+  }
+
   const outcome = await recordVote(store, channelId, takeTs, userId, choice);
   const text = outcomeMessage(outcome, choice);
 
-  if (outcome === "unavailable") return { text, refresh: null };
+  if (!store || outcome === "unavailable") return { text, refresh: null };
 
   if (!question) {
     // Without the take text a repaint would wipe the take off the message, so
@@ -99,6 +105,12 @@ export async function applyVote(
   return {
     text,
     refresh: async () => {
+      const currentPoll = await getTrackedPoll(store, channelId, takeTs);
+      if (currentPoll) {
+        await refreshTrackedPoll(botToken, store, currentPoll);
+        return;
+      }
+
       const tally = await tallyVotes(store, channelId, takeTs);
       await slackApi("chat.update", botToken, {
         channel: channelId,

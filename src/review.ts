@@ -19,6 +19,7 @@
 import type { BlockActionPayload } from "./interactions";
 import { postHotTakePoll } from "./polls";
 import { slackApi } from "./slack";
+import type { VoteStore } from "./votes";
 
 export const ACTION_REVIEW_APPROVE = "hottake_review_approve";
 export const ACTION_REVIEW_REJECT = "hottake_review_reject";
@@ -28,10 +29,8 @@ const PENDING_PREFIX = "review:";
 const REQUEST_TTL_SECONDS = 60 * 60 * 24 * 14;
 
 /** The KV calls this file needs. The VOTES binding satisfies all of them. */
-export interface ReviewStore {
-  get(key: string): Promise<string | null>;
+export interface ReviewStore extends VoteStore {
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-  delete(key: string): Promise<void>;
 }
 
 export type ReviewDecision = "approved" | "rejected";
@@ -350,7 +349,7 @@ export async function applyReview(
 
   const finish = async () => {
     if (parsed.decision === "approved") {
-      await postHotTakePoll(botToken, take.channelId, take.question, take.threadTs);
+      await postHotTakePoll(botToken, take.channelId, take.question, take.threadTs, store);
     }
 
     if (parsed.dmChannelId && parsed.messageTs) {

@@ -6,6 +6,8 @@ compatibility_date = "2024-09-23"
 # Plain (non-secret) config. Ids, comma separated, no spaces needed.
 [vars]
 ALLOWED_CHANNELS = "C0CLDJ5KKB8"
+# Bootstrap admins with Slack user IDs. Admins can add/remove the rest in Slack.
+ADMINS = ""
 
 # Who reviews a take before it is posted, comma separated Slack user ids, and
 # where the card lands. A take only goes out when a reviewer clicks Approve. An

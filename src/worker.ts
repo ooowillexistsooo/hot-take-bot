@@ -1,4 +1,5 @@
 import { isAllowedChannel, parseAllowedChannels } from "./channels";
+import { getAdmins, handleAdminCommand, handleAnchorCommand } from "./admins";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
 import { postHotTakePoll } from "./polls";
 import {
@@ -19,7 +20,6 @@ import {
 } from "./reviewers";
 import { slackApi } from "./slack";
 import { verifySlackRequest } from "./verify";
-import type { VoteStore } from "./votes";
 
 export interface Env {
   /** Wrangler secret. App -> Basic Information -> Signing Secret. */
@@ -30,6 +30,8 @@ export interface Env {
   ALLOWED_CHANNELS?: string;
   /** Plain var, comma-separated reviewer ids. Empty means no review gate. */
   REVIEWERS?: string;
+  /** Plain var, comma-separated Slack user ids allowed to administer the bot. */
+  ADMINS?: string;
   /**
    * Plain var, channel id where pending takes are posted for review. Put a
    * private channel here so the queue stays out of public view. Empty means
@@ -37,7 +39,7 @@ export interface Env {
    */
   REVIEW_CHANNEL?: string;
   /** KV namespace holding the votes, pending reviews and the reviewer list. */
-  VOTES?: VoteStore & ReviewStore;
+  VOTES?: ReviewStore;
 }
 
 /** "hot take: <question>" per line, case insensitive. */
@@ -66,16 +68,28 @@ export interface TakeSubmission {
   question: string;
   threadTs?: string;
   submitterId: string;
+  requiresReview: boolean;
 }
 
 /**
- * The one way a take reaches a channel: straight through when no reviewer is
- * configured, through review when at least one is.
+ * Named message submissions post immediately; anonymous command submissions
+ * go through review when at least one reviewer is configured.
  *
  * Throws only when it cannot even tell the submitter what happened; the caller
  * logs that.
  */
 async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
+  if (!submission.requiresReview) {
+    await postHotTakePoll(
+      env.SLACK_BOT_TOKEN,
+      submission.channelId,
+      submission.question,
+      submission.threadTs,
+      env.VOTES,
+    );
+    return;
+  }
+
   const reviewers = await getReviewers(env.VOTES, env.REVIEWERS);
 
   if (reviewers.length === 0) {
@@ -84,6 +98,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       submission.channelId,
       submission.question,
       submission.threadTs,
+      env.VOTES,
     );
     return;
   }
@@ -100,6 +115,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       submission.channelId,
       submission.question,
       submission.threadTs,
+      env.VOTES,
     );
     return;
   }
@@ -217,7 +233,13 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
   // Acknowledge Slack immediately, do the API calls after the response.
   ctx.waitUntil(
-    queueTake(env, { channelId, question, threadTs: sourceTs, submitterId }).catch(
+    queueTake(env, {
+      channelId,
+      question,
+      threadTs: sourceTs,
+      submitterId,
+      requiresReview: false,
+    }).catch(
       (error: unknown) => {
         console.error("failed to post hot take poll", {
           channel: channelId,
@@ -244,6 +266,8 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   // The reviewer list is workspace-wide, not per channel, so it skips the
   // channel allowlist on purpose.
   if (command === "/hottake-reviewers") return handleReviewersCommand(env, params, text);
+  if (command === "/hottake-admin") return handleAdminCommand(env, params, ctx, text);
+  if (command === "/hottake-anchor") return handleAnchorCommand(env, params, ctx, text);
 
   const channel = params.get("channel_id");
 
@@ -266,7 +290,12 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
     // reply is the only place the submitter learns what happened. It names no
     // reviewer and no channel, because only the submitter sees it anyway.
     ctx.waitUntil(
-      queueTake(env, { channelId: channel, question: text, submitterId }).catch(
+      queueTake(env, {
+        channelId: channel,
+        question: text,
+        submitterId,
+        requiresReview: true,
+      }).catch(
         (error: unknown) => {
           console.error("failed to queue hottake command for review", {
             channel,
@@ -282,7 +311,12 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   }
 
   ctx.waitUntil(
-    queueTake(env, { channelId: channel, question: text, submitterId }).catch((error: unknown) => {
+    queueTake(env, {
+      channelId: channel,
+      question: text,
+      submitterId,
+      requiresReview: true,
+    }).catch((error: unknown) => {
       console.error("failed to post hottake command poll", {
         channel,
         message: error instanceof Error ? error.message : String(error),
@@ -338,8 +372,9 @@ async function handleReviewersCommand(
     );
   }
 
-  if (!current.includes(actorId)) {
-    return ephemeral(":lock: Only a current reviewer can change the reviewer list.");
+  const admins = await getAdmins(env.VOTES, env.ADMINS);
+  if (!current.includes(actorId) && !admins.includes(actorId)) {
+    return ephemeral(":lock: Only a current reviewer or configured bot admin can change the reviewer list.");
   }
 
   if (!env.VOTES) {

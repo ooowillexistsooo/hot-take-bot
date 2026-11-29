@@ -19,10 +19,10 @@ as a new message, from the bot, which is what keeps those takes anonymous.
 
 ## Review before posting
 
-With at least one reviewer set, nothing reaches the channel until a reviewer
-says so:
+With at least one reviewer set, anonymous `/hottake` submissions wait for a
+reviewer before reaching the channel:
 
-1. Someone types `hot take: ...` or runs `/hottake ...`.
+1. Someone runs `/hottake ...`.
 2. The bot stores the take in KV and posts a card with the take, which channel
    it is headed for, and two buttons. The card does not say who sent it:
    reviewers judge the take, not the person. The submitter id stays in KV and
@@ -33,12 +33,16 @@ says so:
 4. The first reviewer to click decides. The card is repainted with the outcome
    and its buttons disappear, so the other reviewers can see it was handled.
 
-Nothing is posted in the source channel while a take waits. No "sent to
+Messages beginning with `hot take: ...` are already attributed to their author,
+so they post immediately as threaded polls with vote buttons and do not go
+through review.
+
+Nothing is posted in the source channel while an anonymous take waits. No "sent to
 reviewers" note, no reply in the thread: a public note that a take exists is
 the one thing an anonymous take should not do. A take waiting on review exists
 only in the review channel (or the reviewers' DMs), in KV, and in the logs. The
-single exception is a failure: if no reviewer could be reached at all, the bot
-says so in the thread rather than dropping the take silently.
+single exception is a delivery failure: if no reviewer could be reached at all,
+the bot posts a warning in the channel rather than dropping the take silently.
 
 ### Where the cards go
 
@@ -86,6 +90,47 @@ cards are going, for example
 `hottake-bot ok - votes:on reviewers:2 queue:C0123ABCD` (`queue:dm` when no
 review channel is set).
 
+## Admin tools
+
+Set at least one Slack user ID in `ADMINS` in `wrangler.toml`, then deploy. Admin
+IDs are separate from reviewers; an admin can also manage reviewers with
+`/hottake-reviewers`. After bootstrapping, admins can manage the list in Slack:
+
+```
+/hottake-admin admins
+/hottake-admin admins add @sam
+/hottake-admin admins remove @sam
+```
+
+In an allowed channel, admins can list recent polls and manage a poll by pasting
+its Slack message link or timestamp:
+
+```
+/hottake-admin recent
+/hottake-admin close <message link or timestamp>
+/hottake-admin open <message link or timestamp>
+/hottake-admin reset <message link or timestamp>
+/hottake-admin delete <message link or timestamp>
+```
+
+These commands only affect polls the bot has tracked since this version was
+deployed; they cannot delete a user's original message. Close disables voting
+and re-opening restores the buttons. Reset clears that poll's votes. Delete
+removes the bot's poll reply and its stored votes.
+
+Admins can also configure a per-channel welcome/instructions anchor:
+
+```
+/hottake-anchor                         show the current anchor
+/hottake-anchor Welcome to #hot-take!   set or replace it
+/hottake-anchor off                     remove it
+```
+
+The anchor is reposted after each bot poll so it stays at the bottom of the
+bot's posts in that channel. It needs the `VOTES` KV namespace to store its text
+and message timestamp. Configure `/hottake-admin` and `/hottake-anchor` as Slack
+slash commands pointing to the existing `/slack/commands` URL.
+
 ## Why the old version never replied
 
 The previous code called `polls.add`, which is not a Slack Web API method
@@ -131,9 +176,10 @@ it.
 
    - **Event Subscriptions** → Request URL `https://hottake-bot.<subdomain>.workers.dev/slack/events`,
      and `message.channels` in **Subscribe to bot events**.
-   - **Slash Commands** → `/hottake` and `/hottake-reviewers`, both with Request
-     URL `https://hottake-bot.<subdomain>.workers.dev/slack/commands`. One URL,
-     because Slack posts both as a `command=...` form body.
+   - **Slash Commands** → `/hottake`, `/hottake-reviewers`, `/hottake-admin`,
+     and `/hottake-anchor`, all with Request URL
+     `https://hottake-bot.<subdomain>.workers.dev/slack/commands`. One URL,
+     because Slack posts all commands as a `command=...` form body.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
      this the buttons render and then do nothing when clicked.
@@ -146,9 +192,10 @@ it.
      the app**: scope changes do not apply to an existing install, and Slack
      silently drops channel messages until you do.
 
-6. Put the channel id in `ALLOWED_CHANNELS` in `wrangler.toml`, put the reviewer
-   ids in `REVIEWERS` (empty string = no review), and redeploy. Channel ids start
-   with `C` (a `#name` will never match).
+6. Put the channel id in `ALLOWED_CHANNELS`, at least one admin Slack user ID in
+   `ADMINS`, and reviewer ids in `REVIEWERS` (empty string = no review) in
+   `wrangler.toml`, then redeploy. Channel ids start with `C` (a `#name` will
+   never match).
 
 ## Vote storage
 
@@ -162,12 +209,14 @@ A tally is three prefix lists, no value reads, and switching a vote deletes the
 other keys before writing the new one, so a person can never hold more than one.
 Listing pages at 1000 keys, and `tallyVotes` follows the cursor.
 
-The same namespace holds the review queue and the reviewer list, under their own
-prefixes:
+The same namespace holds review, admin, and poll state under their own prefixes:
 
 ```
 review:<uuid>      the pending take: channel, text, submitter, status, decidedBy
 config:reviewers   comma separated reviewer ids, wins over the REVIEWERS var
+config:admins      comma separated admin ids, wins over the ADMINS var
+config:anchor:<channel>  channel anchor text and the bot message timestamp
+poll:<channel>:<ts>      question and open/closed state for an administered poll
 ```
 
 Pending takes expire after 14 days. Two reviewers clicking approve at the same

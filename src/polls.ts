@@ -1,6 +1,6 @@
 import { pollBlocks, pollFallbackText } from "./blocks";
 import { slackApi } from "./slack";
-import { emptyTally } from "./votes";
+import { emptyTally, resetVotes, tallyVotes, type VoteStore } from "./votes";
 
 export const QUESTION_MAX_LENGTH = 280;
 
@@ -17,6 +17,185 @@ export interface PostedPoll {
   /** ts of the message the bot replied to, when the take came from a message. */
   threadTs?: string;
   question: string;
+}
+
+export interface TrackedPoll {
+  channel: string;
+  ts: string;
+  question: string;
+  closed: boolean;
+  createdAt: number;
+}
+
+export interface ChannelAnchor {
+  text: string;
+  ts?: string;
+}
+
+const POLL_PREFIX = "poll:";
+const ANCHOR_PREFIX = "config:anchor:";
+
+function pollKey(channel: string, ts: string): string {
+  return `${POLL_PREFIX}${channel}:${ts}`;
+}
+
+function anchorKey(channel: string): string {
+  return `${ANCHOR_PREFIX}${channel}`;
+}
+
+function parseTrackedPoll(raw: string, channel: string, ts: string): TrackedPoll {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (
+    parsed.channel !== channel ||
+    parsed.ts !== ts ||
+    typeof parsed.question !== "string" ||
+    (parsed.closed !== true && parsed.closed !== false)
+  ) {
+    throw new Error("stored poll record is invalid");
+  }
+  return {
+    channel,
+    ts,
+    question: parsed.question,
+    closed: parsed.closed,
+    createdAt: typeof parsed.createdAt === "number" ? parsed.createdAt : 0,
+  };
+}
+
+export async function getTrackedPoll(
+  store: VoteStore | undefined,
+  channel: string,
+  ts: string,
+): Promise<TrackedPoll | null> {
+  if (!store) return null;
+  const raw = await store.get(pollKey(channel, ts));
+  return raw === null ? null : parseTrackedPoll(raw, channel, ts);
+}
+
+async function saveTrackedPoll(store: VoteStore, poll: TrackedPoll): Promise<void> {
+  await store.put(pollKey(poll.channel, poll.ts), JSON.stringify(poll));
+}
+
+export async function setPollClosed(
+  store: VoteStore,
+  poll: TrackedPoll,
+  closed: boolean,
+): Promise<TrackedPoll> {
+  const updated = { ...poll, closed };
+  await saveTrackedPoll(store, updated);
+  return updated;
+}
+
+export async function listTrackedPolls(
+  store: VoteStore,
+  channel: string,
+  limit: number,
+): Promise<TrackedPoll[]> {
+  const prefix = `${POLL_PREFIX}${channel}:`;
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.list(cursor ? { prefix, cursor } : { prefix });
+    keys.push(...page.keys.map(({ name }) => name));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  const polls = await Promise.all(
+    keys.map(async (key) => {
+      const ts = key.slice(prefix.length);
+      const raw = await store.get(key);
+      return raw === null ? null : parseTrackedPoll(raw, channel, ts);
+    }),
+  );
+  return polls
+    .filter((poll): poll is TrackedPoll => poll !== null)
+    .sort((left, right) => right.createdAt - left.createdAt)
+    .slice(0, limit);
+}
+
+export async function deletePollData(
+  store: VoteStore,
+  poll: TrackedPoll,
+): Promise<void> {
+  await resetVotes(store, poll.channel, poll.ts);
+  await store.delete(pollKey(poll.channel, poll.ts));
+}
+
+export async function refreshTrackedPoll(
+  botToken: string,
+  store: VoteStore,
+  poll: TrackedPoll,
+): Promise<void> {
+  const tally = await tallyVotes(store, poll.channel, poll.ts);
+  await slackApi("chat.update", botToken, {
+    channel: poll.channel,
+    ts: poll.ts,
+    text: pollFallbackText(poll.question, tally, poll.closed),
+    blocks: JSON.stringify(pollBlocks(poll.question, tally, poll.ts, poll.closed)),
+  });
+}
+
+export async function getChannelAnchor(
+  store: VoteStore | undefined,
+  channel: string,
+): Promise<ChannelAnchor | null> {
+  if (!store) return null;
+  const raw = await store.get(anchorKey(channel));
+  if (raw === null) return null;
+
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (typeof parsed.text !== "string" || parsed.text.trim().length === 0) {
+    throw new Error("stored channel anchor is invalid");
+  }
+  return {
+    text: parsed.text,
+    ts: typeof parsed.ts === "string" ? parsed.ts : undefined,
+  };
+}
+
+export async function saveChannelAnchor(
+  store: VoteStore,
+  channel: string,
+  anchor: ChannelAnchor,
+): Promise<void> {
+  await store.put(anchorKey(channel), JSON.stringify(anchor));
+}
+
+export async function clearChannelAnchor(
+  store: VoteStore,
+  channel: string,
+): Promise<void> {
+  await store.delete(anchorKey(channel));
+}
+
+async function repostChannelAnchor(
+  store: VoteStore,
+  botToken: string,
+  channel: string,
+): Promise<void> {
+  const anchor = await getChannelAnchor(store, channel);
+  if (!anchor) return;
+
+  const posted = await slackApi("chat.postMessage", botToken, {
+    channel,
+    text: anchor.text,
+    mrkdwn: "false",
+    unfurl_links: "false",
+    unfurl_media: "false",
+  });
+  if (typeof posted.ts !== "string") throw new Error("chat.postMessage returned no anchor ts");
+
+  await saveChannelAnchor(store, channel, { text: anchor.text, ts: posted.ts });
+  if (anchor.ts) {
+    try {
+      await slackApi("chat.delete", botToken, { channel, ts: anchor.ts });
+    } catch (error) {
+      console.error("could not delete the previous channel anchor", {
+        channel,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 }
 
 /**
@@ -36,6 +215,7 @@ export async function postHotTakePoll(
   channelId: string,
   question: string,
   threadTs?: string,
+  store?: VoteStore,
 ): Promise<PostedPoll> {
   const text = truncateQuestion(question);
   const tally = emptyTally();
@@ -56,5 +236,24 @@ export async function postHotTakePoll(
     throw new Error("chat.postMessage returned no ts");
   }
 
-  return { channel: channelId, ts, threadTs, question: text };
+  const poll = { channel: channelId, ts, threadTs, question: text };
+  if (store) {
+    try {
+      await saveTrackedPoll(store, {
+        channel: channelId,
+        ts,
+        question: text,
+        closed: false,
+        createdAt: Date.now(),
+      });
+      await repostChannelAnchor(store, botToken, channelId);
+    } catch (error) {
+      console.error("could not save poll or repost channel anchor", {
+        channel: channelId,
+        messageTs: ts,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return poll;
 }

@@ -109,3 +109,17 @@ export async function tallyVotes(
   const [up, mid, down] = await Promise.all(VOTE_CHOICES.map(count));
   return { up, mid, down };
 }
+
+export async function resetVotes(
+  store: VoteStore,
+  channelId: string,
+  takeTs: string,
+): Promise<void> {
+  const prefix = `${baseKey(channelId, takeTs)}:`;
+  let cursor: string | undefined;
+  do {
+    const page = await store.list(cursor ? { prefix, cursor } : { prefix });
+    await Promise.all(page.keys.map(({ name }) => store.delete(name)));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+}

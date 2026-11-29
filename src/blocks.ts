@@ -75,7 +75,7 @@ export function countBlocks(tally: VoteTally): unknown {
   };
 }
 
-export function actionBlocks(value: VoteValue): unknown {
+export function actionBlocks(value: VoteValue, disabled = false): unknown {
   return {
     type: "actions",
     block_id: "hottake_vote",
@@ -88,12 +88,14 @@ export function actionBlocks(value: VoteValue): unknown {
         text: { type: "plain_text", text: VOTE_LABEL.up },
         style: "primary",
         value: encodeVoteValue(value),
+        ...(disabled ? { disabled: true } : {}),
       },
       {
         type: "button",
         action_id: ACTION_MID,
         text: { type: "plain_text", text: VOTE_LABEL.mid },
         value: encodeVoteValue(value),
+        ...(disabled ? { disabled: true } : {}),
       },
       {
         type: "button",
@@ -101,6 +103,7 @@ export function actionBlocks(value: VoteValue): unknown {
         text: { type: "plain_text", text: VOTE_LABEL.down },
         style: "danger",
         value: encodeVoteValue(value),
+        ...(disabled ? { disabled: true } : {}),
       },
     ],
   };
@@ -111,7 +114,12 @@ export function actionBlocks(value: VoteValue): unknown {
  * One message, so there is nothing to keep in sync and chat.update repaints it
  * in place.
  */
-export function pollBlocks(question: string, tally: VoteTally, takeTs?: string): unknown[] {
+export function pollBlocks(
+  question: string,
+  tally: VoteTally,
+  takeTs?: string,
+  closed = false,
+): unknown[] {
   return [
     {
       type: "section",
@@ -119,11 +127,19 @@ export function pollBlocks(question: string, tally: VoteTally, takeTs?: string):
     },
     { type: "divider" },
     countBlocks(tally),
-    actionBlocks({ takeTs, question }),
+    ...(closed
+      ? [
+          {
+            type: "context",
+            elements: [{ type: "mrkdwn", text: ":no_entry_sign: Voting is closed." }],
+          },
+        ]
+      : []),
+    actionBlocks({ takeTs, question }, closed),
   ];
 }
 
 /** Notification preview / screen readers, and the fallback chat.update text. */
-export function pollFallbackText(question: string, tally: VoteTally): string {
-  return `Hot take: ${question} - upvote: ${tally.up}, mid: ${tally.mid}, downvote: ${tally.down}`;
+export function pollFallbackText(question: string, tally: VoteTally, closed = false): string {
+  return `Hot take: ${question} - upvote: ${tally.up}, mid: ${tally.mid}, downvote: ${tally.down}${closed ? " - voting closed" : ""}`;
 }
