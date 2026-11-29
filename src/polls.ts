@@ -1,5 +1,6 @@
 import { pollBlocks, pollFallbackText } from "./blocks";
 import { slackApi } from "./slack";
+import { emptyTally } from "./votes";
 
 export const QUESTION_MAX_LENGTH = 280;
 
@@ -37,7 +38,7 @@ export async function postHotTakePoll(
   threadTs?: string,
 ): Promise<PostedPoll> {
   const text = truncateQuestion(question);
-  const tally = { up: 0, down: 0 };
+  const tally = emptyTally();
 
   const body: Record<string, string> = {
     channel: channelId,

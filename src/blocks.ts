@@ -2,18 +2,34 @@ import type { VoteChoice, VoteTally } from "./votes";
 
 /**
  * Workspace emoji names (no colons). These must exist in the Slack workspace:
- * Hack Club has :upvote: and :downvote: as custom emoji.
+ * Hack Club has :upvote: and :downvote: as custom emoji, and mid uses the
+ * standard :neutral_face:, which every workspace has.
  *
  * They render in mrkdwn text, NOT inside button labels: Slack only draws emoji
  * images in message text, so button labels stay as words.
  */
 export const VOTE_EMOJI: Record<VoteChoice, string> = {
   up: "upvote",
+  mid: "neutral_face",
   down: "downvote",
 };
 
+/** Button labels, in draw order. */
+export const VOTE_LABEL: Record<VoteChoice, string> = {
+  up: "Upvote",
+  mid: "Mid",
+  down: "Downvote",
+};
+
 export const ACTION_UP = "hottake_up";
+export const ACTION_MID = "hottake_mid";
 export const ACTION_DOWN = "hottake_down";
+
+export const VOTE_ACTION: Record<VoteChoice, string> = {
+  up: ACTION_UP,
+  mid: ACTION_MID,
+  down: ACTION_DOWN,
+};
 
 /**
  * What a button carries. The take text travels with the button so a click can
@@ -54,7 +70,7 @@ export function countBlocks(tally: VoteTally): unknown {
     type: "section",
     text: {
       type: "mrkdwn",
-      text: `:${VOTE_EMOJI.up}: *${tally.up}*    :${VOTE_EMOJI.down}: *${tally.down}*`,
+      text: `:${VOTE_EMOJI.up}: *${tally.up}*    :${VOTE_EMOJI.mid}: *${tally.mid}*    :${VOTE_EMOJI.down}: *${tally.down}*`,
     },
   };
 }
@@ -63,18 +79,26 @@ export function actionBlocks(value: VoteValue): unknown {
   return {
     type: "actions",
     block_id: "hottake_vote",
+    // Slack allows one primary and one danger button per message, so the third
+    // (mid) one keeps the default look.
     elements: [
       {
         type: "button",
         action_id: ACTION_UP,
-        text: { type: "plain_text", text: "Upvote" },
+        text: { type: "plain_text", text: VOTE_LABEL.up },
         style: "primary",
         value: encodeVoteValue(value),
       },
       {
         type: "button",
+        action_id: ACTION_MID,
+        text: { type: "plain_text", text: VOTE_LABEL.mid },
+        value: encodeVoteValue(value),
+      },
+      {
+        type: "button",
         action_id: ACTION_DOWN,
-        text: { type: "plain_text", text: "Downvote" },
+        text: { type: "plain_text", text: VOTE_LABEL.down },
         style: "danger",
         value: encodeVoteValue(value),
       },
@@ -101,5 +125,5 @@ export function pollBlocks(question: string, tally: VoteTally, takeTs?: string):
 
 /** Notification preview / screen readers, and the fallback chat.update text. */
 export function pollFallbackText(question: string, tally: VoteTally): string {
-  return `Hot take: ${question} - upvote: ${tally.up}, downvote: ${tally.down}`;
+  return `Hot take: ${question} - upvote: ${tally.up}, mid: ${tally.mid}, downvote: ${tally.down}`;
 }

@@ -4,20 +4,24 @@
  * Workers has no built-in persistent store, so votes live in a KV namespace
  * bound as VOTES. The choice is encoded in the KEY:
  *
- *   vote:<channel>:<take ts>:<up|down>:<user id>
+ *   vote:<channel>:<take ts>:<up|mid|down>:<user id>
  *
- * That way a tally is two prefix lists and no value reads, and changing your
- * mind is "delete the old key, write the new one". Channel ids, timestamps and
- * user ids contain no colons, so the prefix cannot collide.
+ * That way a tally is three prefix lists and no value reads, and changing your
+ * mind is "delete the other keys, write the new one". Channel ids, timestamps
+ * and user ids contain no colons, so the prefix cannot collide.
  *
  * `VoteStore` is a structural subset of KVNamespace: it keeps this file
  * testable with a plain Map-backed fake and avoids depending on Workers types.
  */
 
-export type VoteChoice = "up" | "down";
+/** Every vote a take can carry, in the order they are drawn. */
+export const VOTE_CHOICES = ["up", "mid", "down"] as const;
+
+export type VoteChoice = (typeof VOTE_CHOICES)[number];
 
 export interface VoteTally {
   up: number;
+  mid: number;
   down: number;
 }
 
@@ -34,7 +38,9 @@ export interface VoteStore {
 /** What happened to the click, so the clicker can be told something true. */
 export type VoteOutcome = "counted" | "changed" | "removed" | "unavailable";
 
-const NO_VOTES: VoteTally = { up: 0, down: 0 };
+export function emptyTally(): VoteTally {
+  return { up: 0, mid: 0, down: 0 };
+}
 
 function baseKey(channelId: string, takeTs: string): string {
   return `vote:${channelId}:${takeTs}`;
@@ -46,7 +52,7 @@ function voteKey(channelId: string, takeTs: string, choice: VoteChoice, userId: 
 
 /**
  * Records a click. Clicking the same button again removes the vote, clicking
- * the other one switches it, so nobody can vote twice on one take.
+ * any other one switches it, so nobody can vote twice on one take.
  */
 export async function recordVote(
   store: VoteStore | undefined,
@@ -58,8 +64,13 @@ export async function recordVote(
   if (!store) return "unavailable";
 
   const target = voteKey(channelId, takeTs, choice, userId);
-  const other = voteKey(channelId, takeTs, choice === "up" ? "down" : "up", userId);
-  const [hasTarget, hasOther] = await Promise.all([store.get(target), store.get(other)]);
+  const others = VOTE_CHOICES.filter((c) => c !== choice).map((c) =>
+    voteKey(channelId, takeTs, c, userId),
+  );
+  const [hasTarget, ...hasOthers] = await Promise.all([
+    store.get(target),
+    ...others.map((key) => store.get(key)),
+  ]);
 
   if (hasTarget !== null) {
     await store.delete(target);
@@ -67,8 +78,9 @@ export async function recordVote(
   }
 
   await store.put(target, "1");
-  if (hasOther !== null) {
-    await store.delete(other);
+  const stale = others.filter((_, index) => hasOthers[index] !== null);
+  if (stale.length > 0) {
+    await Promise.all(stale.map((key) => store.delete(key)));
     return "changed";
   }
   return "counted";
@@ -80,7 +92,7 @@ export async function tallyVotes(
   channelId: string,
   takeTs: string,
 ): Promise<VoteTally> {
-  if (!store) return NO_VOTES;
+  if (!store) return emptyTally();
 
   const count = async (choice: VoteChoice): Promise<number> => {
     const prefix = `${baseKey(channelId, takeTs)}:${choice}:`;
@@ -94,6 +106,6 @@ export async function tallyVotes(
     return total;
   };
 
-  const [up, down] = await Promise.all([count("up"), count("down")]);
-  return { up, down };
+  const [up, mid, down] = await Promise.all(VOTE_CHOICES.map(count));
+  return { up, mid, down };
 }
