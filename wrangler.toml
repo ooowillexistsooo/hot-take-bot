@@ -7,16 +7,26 @@ compatibility_date = "2024-09-23"
 [vars]
 ALLOWED_CHANNELS = "C0CLDJ5KKB8"
 
-# Who reviews a take before it is posted, comma separated Slack user ids.
-# Everyone here gets a DM with the take and Approve / Reject buttons, and the
-# take only goes out when one of them approves. An empty string turns review off
-# and takes post immediately, which is how the bot worked before.
+# Who reviews a take before it is posted, comma separated Slack user ids, and
+# where the card lands. A take only goes out when a reviewer clicks Approve. An
+# empty REVIEWERS turns review off and takes post immediately, which is how the
+# bot worked before.
 #
 # This is the starting list. `/hottake-reviewers add @name` / `remove @name` in
 # Slack writes the list into KV, and from then on that copy wins over this var
 # (so a redeploy will not undo what you set in Slack). Set this back to include
 # someone who has removed themselves from the KV list.
 REVIEWERS = "U0BQJ11VAD7"
+
+# Channel id where pending takes are posted for review. Point it at a private
+# channel and every reviewer sees the same queue in one place, and nothing about
+# a pending take ever appears in the public channel. Leave it empty to DM each
+# reviewer instead (that path needs the im:write scope; a channel does not).
+#
+# `/hottake-reviewers channel` sets this from Slack: run it inside the channel
+# you want, and the KV copy wins over this var from then on. `channel off` goes
+# back to DMs. Invite the bot to the channel, or the cards fall back to DMs.
+REVIEW_CHANNEL = ""
 
 # Secrets are NOT set here. Create them once from the project root:
 #   npx wrangler secret put SLACK_SIGNING_SECRET
@@ -29,8 +39,9 @@ REVIEWERS = "U0BQJ11VAD7"
 binding = "VOTES"
 id = "4b776a8c83504b47a8fe3bf16e392a44"
 #
-# The same namespace also holds the review queue (review:<id>) and the reviewer
-# list (config:reviewers); different prefixes, so no second binding is needed.
+# The same namespace also holds the review queue (review:<id>), the reviewer
+# list (config:reviewers) and the review channel (config:review_channel);
+# different prefixes, so no second binding is needed.
 #
 # Without it the bot still posts takes and the buttons still click, but nothing
 # is counted: /health reports "votes:off" and the clicker gets a warning. With

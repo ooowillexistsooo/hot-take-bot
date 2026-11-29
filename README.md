@@ -23,24 +23,45 @@ With at least one reviewer set, nothing reaches the channel until a reviewer
 says so:
 
 1. Someone types `hot take: ...` or runs `/hottake ...`.
-2. The bot stores the take in KV and DMs every reviewer a card with the take,
-   which channel it is headed for, and two buttons. The card does not say who
-   sent it: reviewers judge the take, not the person. The submitter id stays in
-   KV and the logs for moderation.
+2. The bot stores the take in KV and posts a card with the take, which channel
+   it is headed for, and two buttons. The card does not say who sent it:
+   reviewers judge the take, not the person. The submitter id stays in KV and
+   the logs for moderation.
 3. **Approve & post** posts the take in that channel exactly as it would have
    been posted without review: in the thread for a message, as a new bot message
    for `/hottake`. **Reject** drops it and nothing appears in the channel.
 4. The first reviewer to click decides. The card is repainted with the outcome
    and its buttons disappear, so the other reviewers can see it was handled.
 
-A take waiting on review exists only in the reviewers' DMs, in KV, and in the
-logs. For a message-based take the original message was already public, so the
-bot replies in that thread to say it is queued; for `/hottake` only the
-submitter sees the confirmation, which keeps the take out of the channel.
+Nothing is posted in the source channel while a take waits. No "sent to
+reviewers" note, no reply in the thread: a public note that a take exists is
+the one thing an anonymous take should not do. A take waiting on review exists
+only in the review channel (or the reviewers' DMs), in KV, and in the logs. The
+single exception is a failure: if no reviewer could be reached at all, the bot
+says so in the thread rather than dropping the take silently.
 
-Review requests are DMs, so the bot needs `im:write` (for `conversations.open`)
-on top of `chat:write`. Removing someone from the reviewer list stops their
-cards.
+### Where the cards go
+
+```
+REVIEW_CHANNEL = "C0123ABCD"   # in wrangler.toml
+```
+
+Point it at a private channel and every pending take lands there, newest last,
+with the same two buttons. Every reviewer sees one shared queue instead of their
+own DM, and the queue stays out of public view. Invite the bot to the channel
+first; if it is not a member the cards fall back to DMs and the log says why.
+
+From Slack, run this inside the channel you want:
+
+```
+/hottake-reviewers channel       send cards here
+/hottake-reviewers channel off   DM each reviewer again
+```
+
+The KV copy (`config:review_channel`) wins over the var once set, so a redeploy
+will not undo it. A channel also drops the `im:write` requirement, since nothing
+goes through `conversations.open`; DM mode needs that scope on top of
+`chat:write`.
 
 ### Choosing the reviewers
 
@@ -51,6 +72,8 @@ ids. Once you change it from Slack, the KV copy wins over the var:
 /hottake-reviewers                  list them
 /hottake-reviewers add @sam @alex   add people
 /hottake-reviewers remove @sam      remove people
+/hottake-reviewers channel          send review cards to this channel
+/hottake-reviewers channel off      back to DMs
 ```
 
 Only a current reviewer can change the list. Otherwise anyone could add
@@ -58,7 +81,10 @@ themselves and read every take before it posts. The command refuses to empty the
 list, since that would quietly switch review off. An empty list from both
 sources means no gate at all and takes post immediately.
 
-`GET /health` reports how many reviewers the worker currently sees.
+`GET /health` reports how many reviewers the worker currently sees and where
+cards are going, for example
+`hottake-bot ok - votes:on reviewers:2 queue:C0123ABCD` (`queue:dm` when no
+review channel is set).
 
 ## Why the old version never replied
 
@@ -111,9 +137,11 @@ it.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
      this the buttons render and then do nothing when clicked.
-   - **OAuth scopes** → `chat:write`, `channels:history`, `im:write`. `im:write`
-     is what lets the bot open a DM with a reviewer; without it review requests
-     fail with `missing_scope` and the submitter is told nobody was reached.
+   - **OAuth scopes** → `chat:write`, `channels:history`, and `im:write` if you
+     keep review cards in DMs. `im:write` is what lets the bot open a DM with a
+     reviewer; without it DM delivery fails with `missing_scope` and the
+     submitter is told nobody was reached. A private `REVIEW_CHANNEL` does not
+     need it.
      `reactions:write` is no longer needed. After changing scopes, **reinstall
      the app**: scope changes do not apply to an existing install, and Slack
      silently drops channel messages until you do.
@@ -164,8 +192,10 @@ Then type `hot take: test` in an allowed channel.
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
 | `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
 | `left alone: the button carried no take text` | vote counted, but the message was not repainted because the click could not carry the take; only older buttons do this |
+| `take queued for review` with `queue: dm` | no review channel set, cards go to each reviewer's DM |
+| `could not post the review card to the review channel, trying DMs` | the bot is not a member of `REVIEW_CHANNEL`; invite it, or the cards stay in DMs |
 | `take queued for review`, `delivered` < `requested` | some reviewers could not be DMed, usually a closed DM or the bot being blocked |
-| submitter gets a `:warning:` instead of `Sent to N reviewer(s)` | no DM was delivered at all: token lacks `im:write`, or every reviewer blocks the bot |
+| a `:warning:` in the thread instead of nothing | no reviewer could be reached: token lacks `im:write`, or every reviewer blocks the bot |
 
-`GET /health` returns `hottake-bot ok - votes:on reviewers:1` (or `votes:off`,
-`reviewers:0`), which is the cheapest liveness check.
+`GET /health` returns `hottake-bot ok - votes:on reviewers:1 queue:C0123ABCD` (or
+`votes:off`, `reviewers:0`, `queue:dm`), which is the cheapest liveness check.
