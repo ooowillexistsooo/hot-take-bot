@@ -30,10 +30,23 @@ export interface TrackedPoll {
 export interface ChannelAnchor {
   text: string;
   ts?: string;
+  previousTs?: string[];
 }
 
 const POLL_PREFIX = "poll:";
 const ANCHOR_PREFIX = "config:anchor:";
+const anchorQueues = new Map<string, Promise<void>>();
+
+function serializeAnchorUpdate(channel: string, operation: () => Promise<void>): Promise<void> {
+  const previous = anchorQueues.get(channel) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(operation);
+  anchorQueues.set(channel, current);
+  const clear = () => {
+    if (anchorQueues.get(channel) === current) anchorQueues.delete(channel);
+  };
+  void current.then(clear, clear);
+  return current;
+}
 
 function pollKey(channel: string, ts: string): string {
   return `${POLL_PREFIX}${channel}:${ts}`;
@@ -153,6 +166,9 @@ export async function getChannelAnchor(
   return {
     text: parsed.text,
     ts: typeof parsed.ts === "string" ? parsed.ts : undefined,
+    previousTs: Array.isArray(parsed.previousTs)
+      ? parsed.previousTs.filter((ts): ts is string => typeof ts === "string")
+      : [],
   };
 }
 
@@ -171,34 +187,171 @@ export async function clearChannelAnchor(
   await store.delete(anchorKey(channel));
 }
 
-async function repostChannelAnchor(
+function isSlackError(error: unknown, code: string): boolean {
+  return error instanceof Error && error.message.includes(`: ${code}`);
+}
+
+async function unpinAndDeleteAnchor(
+  botToken: string,
+  channel: string,
+  ts: string,
+): Promise<void> {
+  try {
+    await slackApi("pins.remove", botToken, { channel, timestamp: ts });
+  } catch (error) {
+    if (!isSlackError(error, "no_pin") && !isSlackError(error, "message_not_found")) throw error;
+  }
+
+  try {
+    await slackApi("chat.delete", botToken, { channel, ts });
+  } catch (error) {
+    if (!isSlackError(error, "message_not_found")) throw error;
+  }
+}
+
+async function cleanPreviousAnchors(
   store: VoteStore,
   botToken: string,
   channel: string,
+  anchor: ChannelAnchor,
 ): Promise<void> {
-  const anchor = await getChannelAnchor(store, channel);
-  if (!anchor) return;
+  const pending = [...new Set(anchor.previousTs ?? [])];
+  const remaining: string[] = [];
+  for (const ts of pending) {
+    try {
+      await unpinAndDeleteAnchor(botToken, channel, ts);
+    } catch (error) {
+      remaining.push(ts);
+      console.error("could not remove a previous channel anchor", {
+        channel,
+        messageTs: ts,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
+  await saveChannelAnchor(store, channel, {
+    ...anchor,
+    previousTs: remaining,
+  });
+  if (remaining.length > 0) {
+    throw new Error(`could not remove ${remaining.length} previous anchor message(s)`);
+  }
+}
+
+async function rotateChannelAnchor(
+  store: VoteStore,
+  botToken: string,
+  channel: string,
+  text: string,
+  current: ChannelAnchor,
+): Promise<void> {
   const posted = await slackApi("chat.postMessage", botToken, {
     channel,
-    text: anchor.text,
+    text,
     mrkdwn: "false",
     unfurl_links: "false",
     unfurl_media: "false",
   });
   if (typeof posted.ts !== "string") throw new Error("chat.postMessage returned no anchor ts");
 
-  await saveChannelAnchor(store, channel, { text: anchor.text, ts: posted.ts });
-  if (anchor.ts) {
+  try {
+    await slackApi("pins.add", botToken, { channel, timestamp: posted.ts });
+  } catch (error) {
     try {
-      await slackApi("chat.delete", botToken, { channel, ts: anchor.ts });
-    } catch (error) {
-      console.error("could not delete the previous channel anchor", {
+      await slackApi("chat.delete", botToken, { channel, ts: posted.ts });
+    } catch (cleanupError) {
+      console.error("could not remove an unpinned replacement anchor", {
         channel,
-        message: error instanceof Error ? error.message : String(error),
+        messageTs: posted.ts,
+        message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
       });
     }
+    throw error;
   }
+
+  const previousTs = [
+    ...new Set([...(current.previousTs ?? []), ...(current.ts ? [current.ts] : [])]),
+  ].filter((ts) => ts !== posted.ts);
+  const next = { text, ts: posted.ts, previousTs };
+  try {
+    await saveChannelAnchor(store, channel, next);
+  } catch (error) {
+    try {
+      await unpinAndDeleteAnchor(botToken, channel, posted.ts);
+    } catch (cleanupError) {
+      console.error("could not roll back an unrecorded channel anchor", {
+        channel,
+        messageTs: posted.ts,
+        message: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+      });
+    }
+    throw error;
+  }
+
+  await cleanPreviousAnchors(store, botToken, channel, next);
+}
+
+export async function replaceChannelAnchor(
+  store: VoteStore,
+  botToken: string,
+  channel: string,
+  text: string,
+): Promise<void> {
+  await serializeAnchorUpdate(channel, async () => {
+    const current = (await getChannelAnchor(store, channel)) ?? { text };
+    await rotateChannelAnchor(store, botToken, channel, text, current);
+  });
+}
+
+export async function refreshChannelAnchor(
+  store: VoteStore,
+  botToken: string,
+  channel: string,
+): Promise<void> {
+  await serializeAnchorUpdate(channel, async () => {
+    const current = await getChannelAnchor(store, channel);
+    if (current) await rotateChannelAnchor(store, botToken, channel, current.text, current);
+  });
+}
+
+export async function removeChannelAnchor(
+  store: VoteStore,
+  botToken: string,
+  channel: string,
+): Promise<void> {
+  await serializeAnchorUpdate(channel, async () => {
+    const current = await getChannelAnchor(store, channel);
+    if (!current) return;
+
+    const currentTs = current.ts;
+    const pending = [
+      ...new Set([...(current.previousTs ?? []), ...(current.ts ? [current.ts] : [])]),
+    ];
+    const remaining: string[] = [];
+    for (const ts of pending) {
+      try {
+        await unpinAndDeleteAnchor(botToken, channel, ts);
+      } catch (error) {
+        remaining.push(ts);
+        console.error("could not remove channel anchor", {
+          channel,
+          messageTs: ts,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (remaining.length > 0) {
+      await saveChannelAnchor(store, channel, {
+        ...current,
+        ts: currentTs && remaining.includes(currentTs) ? currentTs : undefined,
+        previousTs: remaining.filter((ts) => ts !== currentTs || currentTs === undefined),
+      });
+      throw new Error(`could not remove ${remaining.length} pinned anchor message(s)`);
+    }
+    await clearChannelAnchor(store, channel);
+  });
 }
 
 /**
@@ -219,6 +372,7 @@ export async function postHotTakePoll(
   question: string,
   threadTs?: string,
   store?: VoteStore,
+  refreshAnchor = true,
 ): Promise<PostedPoll> {
   const text = truncateQuestion(question);
   const tally = emptyTally();
@@ -249,13 +403,23 @@ export async function postHotTakePoll(
         closed: false,
         createdAt: Date.now(),
       });
-      await repostChannelAnchor(store, botToken, channelId);
     } catch (error) {
-      console.error("could not save poll or repost channel anchor", {
+      console.error("could not save poll record", {
         channel: channelId,
         messageTs: ts,
         message: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (refreshAnchor) {
+      try {
+        await refreshChannelAnchor(store, botToken, channelId);
+      } catch (error) {
+        console.error("could not refresh channel anchor after poll", {
+          channel: channelId,
+          messageTs: ts,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
   return poll;

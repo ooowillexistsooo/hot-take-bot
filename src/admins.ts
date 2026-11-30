@@ -1,12 +1,16 @@
-import { isAllowedChannel, parseAllowedChannels } from "./channels";
 import {
-  clearChannelAnchor,
+  enableTestingChannel,
+  getAllowedChannels,
+  isAllowedChannel,
+} from "./channels";
+import {
   deletePollData,
   getChannelAnchor,
   getTrackedPoll,
   listTrackedPolls,
+  removeChannelAnchor,
+  replaceChannelAnchor,
   refreshTrackedPoll,
-  saveChannelAnchor,
   setPollClosed,
 } from "./polls";
 import type { ReviewStore } from "./review";
@@ -43,18 +47,40 @@ export function parsePollReference(
   input: string,
   defaultChannel: string,
 ): PollReference | null {
-  const permalink = input.match(/\/archives\/([A-Z0-9]+)\/p(\d{10,})(?:[/?#]|$)/);
-  if (permalink) {
-    const digits = permalink[2];
-    return {
-      channel: permalink[1],
-      ts: `${digits.slice(0, -6)}.${digits.slice(-6)}`,
-    };
+  const text = input.trim();
+  const rawTimestamp = text.match(/^<?(\d{10,}\.\d{1,6})>?$/);
+  if (rawTimestamp) return { channel: defaultChannel, ts: rawTimestamp[1] };
+
+  const link = text.match(/https?:\/\/[^\s|>]+/)?.[0]?.replace(/[),.;]+$/, "");
+  if (link) {
+    try {
+      const url = new URL(link);
+      if (url.protocol !== "https:" || !/(^|\.)slack\.com$/i.test(url.hostname)) return null;
+
+      const archived = url.pathname.match(/\/archives\/([A-Z0-9]+)\/p(\d{10,})/i);
+      const client = url.pathname.match(/\/client\/[^/]+\/([A-Z0-9]+)\/(?:thread\/)?p?(\d{10,})/i);
+      const match = archived ?? client;
+      if (match) {
+        const digits = match[2];
+        return {
+          channel: match[1].toUpperCase(),
+          ts: `${digits.slice(0, -6)}.${digits.slice(-6)}`,
+        };
+      }
+
+      const channel = url.searchParams.get("channel") ?? url.searchParams.get("cid");
+      const timestamp =
+        url.searchParams.get("message_ts") ??
+        url.searchParams.get("ts") ??
+        url.searchParams.get("thread_ts");
+      if (channel && timestamp && /^\d{10,}\.\d{1,6}$/.test(timestamp)) {
+        return { channel, ts: timestamp };
+      }
+    } catch {
+      return null;
+    }
   }
 
-  if (/^\d{10,}\.\d{1,6}$/.test(input)) {
-    return { channel: defaultChannel, ts: input };
-  }
   return null;
 }
 
@@ -88,6 +114,7 @@ function adminHelp(): string {
     "`/hottake-admin reset <message link or timestamp>` - clear votes",
     "`/hottake-admin delete <message link or timestamp>` - delete a bot poll",
     "`/hottake-admin admins [add|remove @person]` - manage admins",
+    "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
     "Only tracked bot polls can be changed or deleted. A timestamp must be for a poll reply.",
   ].join("\n");
@@ -148,14 +175,18 @@ function deferAdminOperation(
 async function requireAdmin(
   env: AdminEnv,
   params: URLSearchParams,
+  checkAllowedChannel = true,
 ): Promise<{ channel: string } | Response> {
   const actorId = params.get("user_id") ?? "";
   const admins = await getAdmins(env.VOTES, env.ADMINS);
   if (!admins.includes(actorId)) return ephemeral(":lock: Only configured bot admins can use this.");
 
   const channel = params.get("channel_id") ?? "";
-  if (!isAllowedChannel(parseAllowedChannels(env.ALLOWED_CHANNELS), channel)) {
-    return ephemeral(":no_entry_sign: Admin commands are only available in an ALLOWED_CHANNELS channel.");
+  if (checkAllowedChannel) {
+    const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
+    if (!isAllowedChannel(allowed, channel)) {
+      return ephemeral(":no_entry_sign: Admin commands are only available in an ALLOWED_CHANNELS channel.");
+    }
   }
   return { channel };
 }
@@ -208,7 +239,8 @@ async function runPollAction(
   action: string,
   reference: PollReference,
 ): Promise<string> {
-  if (!isAllowedChannel(parseAllowedChannels(env.ALLOWED_CHANNELS), reference.channel)) {
+  const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
+  if (!isAllowedChannel(allowed, reference.channel)) {
     throw new Error("the poll must be in an ALLOWED_CHANNELS channel");
   }
   if (!env.VOTES) throw new Error("the VOTES KV namespace is not bound");
@@ -237,6 +269,39 @@ async function runPollAction(
   return closed
     ? ":no_entry_sign: Voting closed for this poll."
     : ":white_check_mark: Voting reopened for this poll.";
+}
+
+export async function handleJoinCommand(
+  env: AdminEnv,
+  params: URLSearchParams,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const access = await requireAdmin(env, params, false);
+  if (isResponse(access)) return access;
+  if (!access.channel.startsWith("C")) {
+    return ephemeral(":warning: Run `/hottake-join` inside the public channel you want the bot to join.");
+  }
+  const store = env.VOTES;
+  if (!store) return ephemeral(":warning: Joining a test channel needs the VOTES KV namespace.");
+
+  return deferAdminOperation(params, ctx, "Join testing channel", async () => {
+    const result = await slackApi("conversations.join", env.SLACK_BOT_TOKEN, {
+      channel: access.channel,
+    });
+    const joined = result.channel as { id?: unknown; name?: unknown } | undefined;
+    if (joined?.id !== access.channel) {
+      throw new Error("conversations.join returned no matching channel");
+    }
+    try {
+      await enableTestingChannel(store, access.channel);
+    } catch (error) {
+      throw new Error(
+        `the bot joined, but enabling the channel for polls failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const name = typeof joined.name === "string" ? ` #${joined.name}` : "";
+    return `:white_check_mark: Joined${name} and enabled it for hot-take polls.`;
+  });
 }
 
 export async function handleAdminCommand(
@@ -310,41 +375,12 @@ export async function handleAnchorCommand(
   }
 
   return deferAdminOperation(params, ctx, "Channel anchor update", async () => {
-    const current = await getChannelAnchor(store, access.channel);
     if (content.toLowerCase() === "off") {
-      if (current?.ts) {
-        await slackApi("chat.delete", env.SLACK_BOT_TOKEN, {
-          channel: access.channel,
-          ts: current.ts,
-        });
-      }
-      await clearChannelAnchor(store, access.channel);
+      await removeChannelAnchor(store, env.SLACK_BOT_TOKEN, access.channel);
       return ":white_check_mark: Channel anchor removed.";
     }
 
-    const posted = await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
-      channel: access.channel,
-      text: content,
-      mrkdwn: "false",
-      unfurl_links: "false",
-      unfurl_media: "false",
-    });
-    if (typeof posted.ts !== "string") throw new Error("chat.postMessage returned no anchor ts");
-    await saveChannelAnchor(store, access.channel, { text: content, ts: posted.ts });
-
-    if (current?.ts) {
-      try {
-        await slackApi("chat.delete", env.SLACK_BOT_TOKEN, {
-          channel: access.channel,
-          ts: current.ts,
-        });
-      } catch (error) {
-        console.error("could not delete the previous channel anchor", {
-          channel: access.channel,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    return ":white_check_mark: Channel anchor saved. It will be reposted after each poll.";
+    await replaceChannelAnchor(store, env.SLACK_BOT_TOKEN, access.channel, content);
+    return ":white_check_mark: Channel anchor saved and pinned. It will be refreshed after every human message.";
   });
 }

@@ -127,9 +127,15 @@ Admins can also configure a per-channel welcome/instructions anchor:
 ```
 
 The anchor is reposted after each bot poll so it stays at the bottom of the
-bot's posts in that channel. It needs the `VOTES` KV namespace to store its text
-and message timestamp. Configure `/hottake-admin` and `/hottake-anchor` as Slack
-slash commands pointing to the existing `/slack/commands` URL.
+bot's posts in that channel. It is also reposted after every human message in
+the channel, pinned, and its previous versions are unpinned and deleted. It needs
+the `VOTES` KV namespace to store its text and message timestamp.
+
+Admins can join and enable a public testing channel by running `/hottake-join`
+inside that channel. The channel is added to the persisted testing allowlist,
+so the bot can reply there without changing `ALLOWED_CHANNELS` and redeploying.
+Configure `/hottake-admin`, `/hottake-anchor`, and `/hottake-join` as Slack slash
+commands pointing to the existing `/slack/commands` URL.
 
 ## Why the old version never replied
 
@@ -177,14 +183,16 @@ it.
    - **Event Subscriptions** → Request URL `https://hottake-bot.<subdomain>.workers.dev/slack/events`,
      and `message.channels` in **Subscribe to bot events**.
    - **Slash Commands** → `/hottake`, `/hottake-reviewers`, `/hottake-admin`,
-     and `/hottake-anchor`, all with Request URL
+     `/hottake-anchor`, and `/hottake-join`, all with Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/commands`. One URL,
      because Slack posts all commands as a `command=...` form body.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
      this the buttons render and then do nothing when clicked.
-   - **OAuth scopes** → `chat:write`, `channels:history`, and `im:write` if you
-     keep review cards in DMs. `im:write` is what lets the bot open a DM with a
+   - **OAuth scopes** → `chat:write`, `channels:history`, `pins:write`,
+     `channels:join`, and `im:write` if you keep review cards in DMs.
+     `pins:write` maintains the anchor pin; `channels:join` lets `/hottake-join`
+     join public testing channels. `im:write` is what lets the bot open a DM with a
      reviewer; without it DM delivery fails with `missing_scope` and the
      submitter is told nobody was reached. A private `REVIEW_CHANNEL` does not
      need it.
@@ -216,6 +224,7 @@ review:<uuid>      the pending take: channel, text, submitter, status, decidedBy
 config:reviewers   comma separated reviewer ids, wins over the REVIEWERS var
 config:admins      comma separated admin ids, wins over the ADMINS var
 config:anchor:<channel>  channel anchor text and the bot message timestamp
+config:test_channels  extra channels enabled by /hottake-join
 poll:<channel>:<ts>      question and open/closed state for an administered poll
 ```
 

@@ -1,7 +1,12 @@
-import { getAdmins, handleAdminCommand, handleAnchorCommand } from "./admins";
-import { isAllowedChannel, parseAllowedChannels } from "./channels";
+import {
+  getAdmins,
+  handleAdminCommand,
+  handleAnchorCommand,
+  handleJoinCommand,
+} from "./admins";
+import { getAllowedChannels, isAllowedChannel } from "./channels";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
-import { postHotTakePoll } from "./polls";
+import { postHotTakePoll, refreshChannelAnchor } from "./polls";
 import {
   applyReview,
   parseReviewAction,
@@ -24,7 +29,7 @@ import { verifySlackRequest } from "./verify";
 export interface Env {
   /** Wrangler secret. App -> Basic Information -> Signing Secret. */
   SLACK_SIGNING_SECRET: string;
-  /** Wrangler secret. Bot token with chat:write, channels:history and im:write. */
+  /** Wrangler secret. Bot token with chat:write and the configured Slack scopes. */
   SLACK_BOT_TOKEN: string;
   /** Plain var, comma-separated channel ids. */
   ALLOWED_CHANNELS?: string;
@@ -69,6 +74,7 @@ export interface TakeSubmission {
   threadTs?: string;
   submitterId: string;
   requiresReview: boolean;
+  refreshAnchorAfterPost?: boolean;
 }
 
 /**
@@ -86,6 +92,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       submission.question,
       submission.threadTs,
       env.VOTES,
+      submission.refreshAnchorAfterPost,
     );
     return;
   }
@@ -99,6 +106,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       submission.question,
       submission.threadTs,
       env.VOTES,
+      submission.refreshAnchorAfterPost,
     );
     return;
   }
@@ -116,6 +124,7 @@ async function queueTake(env: Env, submission: TakeSubmission): Promise<void> {
       submission.question,
       submission.threadTs,
       env.VOTES,
+      submission.refreshAnchorAfterPost,
     );
     return;
   }
@@ -202,51 +211,62 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
   const event = envelope.event;
   if (!event || event.type !== "message") return textResponse("ok");
-  // Ignore edits, joins, bot posts, and anything else that is not a fresh
-  // human message with text.
-  if (event.subtype || event.bot_id || typeof event.text !== "string") {
+  // Ignore edits, joins, bot posts, and anything else that is not a fresh human message.
+  if (
+    event.bot_id ||
+    event.bot_profile ||
+    typeof event.user !== "string" ||
+    typeof event.channel !== "string" ||
+    ["bot_message", "message_changed", "message_deleted", "channel_join", "channel_leave"].includes(
+      event.subtype,
+    )
+  ) {
     return textResponse("ok");
   }
 
-  const channelId: unknown = event.channel;
-  if (typeof channelId !== "string") return textResponse("ok");
-
-  const match = HOT_TAKE_PATTERN.exec(event.text);
-  if (!match) return textResponse("ok");
-
-  // From here the message *is* a hot take, so every skip is worth a log line.
-  const allowed = parseAllowedChannels(env.ALLOWED_CHANNELS);
-  if (!isAllowedChannel(allowed, channelId)) {
-    console.warn("hot take ignored: channel not in ALLOWED_CHANNELS", {
-      channel: channelId,
-      allowed: [...allowed],
-    });
-    return textResponse("ok");
-  }
-
-  const question = match[1].trim();
-  if (question.length === 0) return textResponse("ok");
-
-  // Reply in the thread of the message that asked for the take.
+  const channelId = event.channel;
+  const messageText = typeof event.text === "string" ? event.text : "";
+  const match = HOT_TAKE_PATTERN.exec(messageText);
+  const question = match?.[1].trim();
   const sourceTs = typeof event.ts === "string" && event.ts.length > 0 ? event.ts : undefined;
   const submitterId = typeof event.user === "string" ? event.user : "unknown";
 
-  // Acknowledge Slack immediately, do the API calls after the response.
+  // Acknowledge Slack immediately; KV and Web API work happens after the response.
   ctx.waitUntil(
-    queueTake(env, {
-      channelId,
-      question,
-      threadTs: sourceTs,
-      submitterId,
-      requiresReview: false,
-    }).catch(
-      (error: unknown) => {
-        console.error("failed to post hot take poll", {
-          channel: channelId,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      },
-    ),
+    (async () => {
+      const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
+      if (!isAllowedChannel(allowed, channelId)) {
+        if (match) {
+          console.warn("hot take ignored: channel not in ALLOWED_CHANNELS", {
+            channel: channelId,
+            allowed: [...allowed],
+          });
+        }
+        return;
+      }
+
+      try {
+        if (question) {
+          await queueTake(env, {
+            channelId,
+            question,
+            threadTs: sourceTs,
+            submitterId,
+            requiresReview: false,
+            refreshAnchorAfterPost: false,
+          });
+        }
+      } finally {
+        if (env.VOTES) {
+          await refreshChannelAnchor(env.VOTES, env.SLACK_BOT_TOKEN, channelId);
+        }
+      }
+    })().catch((error: unknown) => {
+      console.error("failed to handle channel message", {
+        channel: channelId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }),
   );
 
   return textResponse("ok");
@@ -268,10 +288,11 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   if (command === "/hottake-reviewers") return handleReviewersCommand(env, params, text);
   if (command === "/hottake-admin") return handleAdminCommand(env, params, ctx, text);
   if (command === "/hottake-anchor") return handleAnchorCommand(env, params, ctx, text);
+  if (command === "/hottake-join") return handleJoinCommand(env, params, ctx);
 
   const channel = params.get("channel_id");
 
-  const allowed = parseAllowedChannels(env.ALLOWED_CHANNELS);
+  const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
   if (!channel || !isAllowedChannel(allowed, channel)) {
     return ephemeral(
       ":no_entry_sign: /hottake is not enabled in this channel. Ask an admin to add this channel id to ALLOWED_CHANNELS.",
