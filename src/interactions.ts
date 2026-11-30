@@ -51,11 +51,11 @@ export function parseVoteAction(payload: BlockActionPayload): ParsedVote | null 
 export function outcomeMessage(outcome: VoteOutcome, choice: VoteChoice): string {
   switch (outcome) {
     case "counted":
-      return `:${VOTE_EMOJI[choice]}: Vote counted.`;
+      return `:${VOTE_EMOJI[choice]}: Vote counted. Click a different option any time to change it, or the same one again to take it back.`;
     case "changed":
       return `:arrows_counterclockwise: Switched your vote to :${VOTE_EMOJI[choice]}:.`;
     case "removed":
-      return ":wastebasket: Vote removed. Click again to re-vote.";
+      return ":wastebasket: Vote taken back. Click an option to vote again.";
     case "unavailable":
       return ":warning: Votes aren't being stored: the VOTES KV namespace isn't bound on this worker. Nothing was counted.";
   }
@@ -91,23 +91,25 @@ export async function applyVote(
 
   if (!store || outcome === "unavailable") return { text, refresh: null };
 
-  if (!question) {
-    // Without the take text a repaint would wipe the take off the message, so
-    // leave it alone. Only reachable for a button posted before the take text
-    // travelled with it.
-    console.warn("vote counted but the message was left alone: the button carried no take text", {
-      channel: channelId,
-      messageTs,
-    });
-    return { text, refresh: null };
-  }
-
   return {
     text,
     refresh: async () => {
+      // The stored poll is the source of truth for the take text and the closed
+      // flag, so a switch repaints the whole message instead of guessing.
       const currentPoll = await getTrackedPoll(store, channelId, takeTs);
       if (currentPoll) {
         await refreshTrackedPoll(botToken, store, currentPoll);
+        return;
+      }
+
+      // The poll record can be missing (saving it is logged, not thrown). The
+      // button carries the take text too, so repaint from that; without it a
+      // blank section would wipe the take off the message.
+      if (!question) {
+        console.warn("vote counted but the message was left alone: no stored poll and no take text", {
+          channel: channelId,
+          messageTs,
+        });
         return;
       }
 

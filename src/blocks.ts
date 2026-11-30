@@ -2,15 +2,17 @@ import type { VoteChoice, VoteTally } from "./votes";
 
 /**
  * Workspace emoji names (no colons). These must exist in the Slack workspace:
- * Hack Club has :upvote: and :downvote: as custom emoji, and mid uses the
- * standard :neutral_face:, which every workspace has.
+ * Hack Club has :upvote: and :downvote: as custom emoji, and :updownvote: is a
+ * double arrow (orange up over a lavender down), which reads as "both ways" for
+ * mid. It replaced :neutral_face:, whose flat blank look made "mid" read like a
+ * jab instead of the middle option.
  *
  * They render in mrkdwn text, NOT inside button labels: Slack only draws emoji
  * images in message text, so button labels stay as words.
  */
 export const VOTE_EMOJI: Record<VoteChoice, string> = {
   up: "upvote",
-  mid: "neutral_face",
+  mid: "updownvote",
   down: "downvote",
 };
 
@@ -127,14 +129,20 @@ export function pollBlocks(
     },
     { type: "divider" },
     countBlocks(tally),
-    ...(closed
-      ? [
-          {
-            type: "context",
-            elements: [{ type: "mrkdwn", text: ":no_entry_sign: Voting is closed." }],
-          },
-        ]
-      : []),
+    // Sits between the counts and the buttons because draw order is the block
+    // order. It doubles as the closed notice, so closing a poll swaps the text
+    // instead of adding a block.
+    {
+      type: "context",
+      elements: [
+        {
+          type: "mrkdwn",
+          text: closed
+            ? ":no_entry_sign: Voting is closed."
+            : ":pencil: Click another option to change your vote, or the same one again to take it back.",
+        },
+      ],
+    },
     actionBlocks({ takeTs, question }, closed),
   ];
 }
