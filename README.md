@@ -8,11 +8,12 @@ hot take: tabs are better than spaces
 ```
 
 The bot replies in the thread of the message it saw, with the take, an
-:upvote: / :neutral_face: / :downvote: count line and three buttons, all in one
+:upvote: / :updownvote: / :downvote: count line and three buttons, all in one
 message. Replying instead of posting again keeps the channel readable: the words
 are already there. A click repaints the counts in place. Clicking the same button
 again removes your vote, clicking either of the other two switches it, and each
-person gets one vote per take.
+person gets one vote per take. The line under the counts says so, because the
+behaviour was there long before anyone could see it.
 
 The `/hottake` command has no message to reply to, so that route posts the poll
 as a new message, from the bot, which is what keeps those takes anonymous.
@@ -249,7 +250,7 @@ Then type `hot take: test` in an allowed channel.
 | button click, no `POST /slack/interactions` at all | Interactivity is off in the app config |
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
 | `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
-| `left alone: the button carried no take text` | vote counted, but the message was not repainted because the click could not carry the take; only older buttons do this |
+| `left alone: no stored poll and no take text` | vote stored, but the message was not repainted because neither the KV poll record nor the button carried the take; only old polls do this |
 | `take queued for review` with `queue: dm` | no review channel set, cards go to each reviewer's DM |
 | `could not post the review card to the review channel, trying DMs` | the bot is not a member of `REVIEW_CHANNEL`; invite it, or the cards stay in DMs |
 | `take queued for review`, `delivered` < `requested` | some reviewers could not be DMed, usually a closed DM or the bot being blocked |
