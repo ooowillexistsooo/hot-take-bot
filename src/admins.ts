@@ -46,43 +46,114 @@ export interface PollReference {
   ts: string;
 }
 
+const BARE_TIMESTAMP = /^\d{10,}\.\d{1,6}$/;
+const COMPACT_TIMESTAMP = /^\d{11,}$/;
+
+function padTimestamp(value: string): string {
+  const [seconds, fraction = ""] = value.split(".");
+  const padded = fraction.padEnd(6, "0").slice(0, 6);
+  return `${seconds}.${padded}`;
+}
+
+/** `1796107000000100` (as it appears after `p` in a link) to `1796107000.000100`. */
+function compactTimestamp(digits: string): string | null {
+  if (/^\d{10}$/.test(digits)) return `${digits}.000000`;
+  if (COMPACT_TIMESTAMP.test(digits)) {
+    return `${digits.slice(0, -6)}.${digits.slice(-6)}`;
+  }
+  return null;
+}
+
+function timestampFrom(value: string | null | undefined): string | null {
+  const text = (value ?? "").trim();
+  if (BARE_TIMESTAMP.test(text)) return padTimestamp(text);
+  if (COMPACT_TIMESTAMP.test(text)) return compactTimestamp(text);
+  return null;
+}
+
+/**
+ * Slack links come in a handful of shapes and people paste all of them:
+ * a bare `https://ws.slack.com/archives/C123/p1796107000000100` link, the
+ * same wrapped in `<...>` (or with a `|label` after it), the `app.slack.com`
+ * client link, a `slack://channel?…` deep link, and a raw timestamp.
+ */
 export function parsePollReference(
   input: string,
   defaultChannel: string,
 ): PollReference | null {
-  const text = input.trim();
-  const rawTimestamp = text.match(/^<?(\d{10,}\.\d{1,6})>?$/);
-  if (rawTimestamp) return { channel: defaultChannel, ts: rawTimestamp[1] };
+  const text = input
+    .replace(/&amp;/g, "&")
+    .replace(/[<>]/g, " ")
+    .trim();
 
-  const link = text.match(/https?:\/\/[^\s|>]+/)?.[0]?.replace(/[),.;]+$/, "");
-  if (link) {
-    try {
-      const url = new URL(link);
-      if (url.protocol !== "https:" || !/(^|\.)slack\.com$/i.test(url.hostname)) return null;
+  const firstWord = text.split(/\s+/)[0]?.split("|")[0] ?? "";
+  const bare = timestampFrom(firstWord);
+  if (bare) return { channel: defaultChannel, ts: bare };
 
-      const archived = url.pathname.match(/\/archives\/([A-Z0-9]+)\/p(\d{10,})/i);
-      const client = url.pathname.match(/\/client\/[^/]+\/([A-Z0-9]+)\/(?:thread\/)?p?(\d{10,})/i);
-      const match = archived ?? client;
-      if (match) {
-        const digits = match[2];
-        return {
-          channel: match[1].toUpperCase(),
-          ts: `${digits.slice(0, -6)}.${digits.slice(-6)}`,
-        };
-      }
-
-      const channel = url.searchParams.get("channel") ?? url.searchParams.get("cid");
-      const timestamp =
-        url.searchParams.get("message_ts") ??
-        url.searchParams.get("ts") ??
-        url.searchParams.get("thread_ts");
-      if (channel && timestamp && /^\d{10,}\.\d{1,6}$/.test(timestamp)) {
-        return { channel, ts: timestamp };
-      }
-    } catch {
-      return null;
-    }
+  const links = text.match(/(?:https?:\/\/|slack:\/\/)[^\s|]+/gi) ?? [];
+  for (const raw of links) {
+    const link = raw.replace(/[),.;'"]+$/, "");
+    const reference = referenceFromLink(link);
+    if (reference) return reference;
   }
+
+  return null;
+}
+
+function referenceFromLink(link: string): PollReference | null {
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return null;
+  }
+
+  if (url.protocol === "slack:") {
+    const channel = url.searchParams.get("id") ?? url.searchParams.get("channel");
+    const ts = timestampFrom(
+      url.searchParams.get("message") ??
+        url.searchParams.get("message_ts") ??
+        url.searchParams.get("thread_ts"),
+    );
+    if (channel && ts && /^[A-Z0-9]+$/i.test(channel)) {
+      return { channel: channel.toUpperCase(), ts };
+    }
+    return null;
+  }
+
+  if (url.protocol !== "https:" || !/(^|\.)slack\.com$/i.test(url.hostname)) {
+    return null;
+  }
+
+  const path = url.pathname.match(
+    /\/(?:archives|messages)\/([A-Z0-9]+)\/(?:thread\/)?p?(\d{10,})/i,
+  );
+  const client = url.pathname.match(
+    /\/client\/[^/]+\/([A-Z0-9]+)\/(?:thread\/)?p?(\d{10,})/i,
+  );
+  const inPath = path ?? client;
+  if (inPath) {
+    const ts = compactTimestamp(inPath[2]);
+    if (ts) return { channel: inPath[1].toUpperCase(), ts };
+  }
+
+  const clientThread = url.pathname.match(
+    /\/client\/[^/]+\/([A-Z0-9]+)\/thread\/[A-Z0-9]+-(\d{10,}\.\d{1,6})/i,
+  );
+  if (clientThread) {
+    return {
+      channel: clientThread[1].toUpperCase(),
+      ts: padTimestamp(clientThread[2]),
+    };
+  }
+
+  const channel = url.searchParams.get("channel") ?? url.searchParams.get("cid");
+  const ts = timestampFrom(
+    url.searchParams.get("message_ts") ??
+      url.searchParams.get("ts") ??
+      url.searchParams.get("thread_ts"),
+  );
+  if (channel && ts) return { channel: channel.toUpperCase(), ts };
 
   return null;
 }
