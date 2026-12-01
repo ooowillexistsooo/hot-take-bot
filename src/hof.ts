@@ -7,13 +7,20 @@
  * it. Induction is the only thing that writes to the hall, so nothing gets in
  * without a decision.
  *
- *   /hottake hof <take>        propose a take
- *   /hottake hof               read the hall
- *   /hottake hof remove <n>    admin: take an entry out
+ * Proposal is by link, never by retyped text: the hall only takes takes that
+ * are actually posted, and every entry can point back at where it came from.
+ *
+ *   /hottake hof <message link>  propose a take that is already posted
+ *   /hottake hof                 read the hall
+ *   /hottake hof remove <n>      admin: take an entry out
  *
  * `/hottake-hof` works too, once the command is registered in the app config;
  * the `/hottake hof` form needs nothing new in Slack, which is why it is the
  * documented one.
+ *
+ * A post the bot did not recognise as a take (no `hot take:` prefix, or one it
+ * missed) gets a vote through `/hottake-admin vote <message link>`, and after
+ * that the poll it posts is recognisable, so it can be proposed.
  *
  * Storage, in the same KV namespace as the votes:
  *
@@ -26,12 +33,14 @@
  * quiet fortnight and short enough that the namespace does not fill with takes
  * nobody decided on. Inducted entries never expire: the hall is the point.
  */
-import { getAdmins } from "./admins";
+import { getAdmins, parsePollReference } from "./admins";
+import { getAllowedChannels, isAllowedChannel } from "./channels";
 import type { BlockActionPayload } from "./interactions";
-import { QUESTION_MAX_LENGTH, truncateQuestion } from "./polls";
+import { truncateQuestion } from "./polls";
 import type { ReviewStore } from "./review";
 import { getReviewChannel } from "./reviewers";
 import { slackApi } from "./slack";
+import { readMessage } from "./takes";
 
 export const ACTION_HOF_INDUCT = "hottake_hof_induct";
 export const ACTION_HOF_REJECT = "hottake_hof_reject";
@@ -47,6 +56,7 @@ const HALL_LIMIT = 20;
 /** The pieces of Env the hall needs. The worker's Env satisfies all of them. */
 export interface HofEnv {
   SLACK_BOT_TOKEN: string;
+  ALLOWED_CHANNELS?: string;
   ADMINS?: string;
   REVIEW_CHANNEL?: string;
   VOTES?: ReviewStore;
@@ -60,8 +70,10 @@ export interface HofEntry {
   status: HofStatus;
   proposedBy: string;
   proposedAt: number;
-  /** Where the proposal was made: the induction announcement goes back here. */
+  /** Where the take was posted: the induction announcement goes back here. */
   sourceChannel: string;
+  /** The message itself, so the entry can point at the original take. */
+  sourceTs?: string;
   /** The decision card, so a decision can be painted over it. */
   cardChannel?: string;
   cardTs?: string;
@@ -133,6 +145,7 @@ function toEntry(id: string, raw: string): HofEntry | null {
     proposedBy: typeof parsed.proposedBy === "string" ? parsed.proposedBy : "unknown",
     proposedAt: typeof parsed.proposedAt === "number" ? parsed.proposedAt : 0,
     sourceChannel: typeof parsed.sourceChannel === "string" ? parsed.sourceChannel : "",
+    sourceTs: typeof parsed.sourceTs === "string" ? parsed.sourceTs : undefined,
     cardChannel: typeof parsed.cardChannel === "string" ? parsed.cardChannel : undefined,
     cardTs: typeof parsed.cardTs === "string" ? parsed.cardTs : undefined,
     decidedBy: typeof parsed.decidedBy === "string" ? parsed.decidedBy : undefined,
@@ -233,7 +246,10 @@ function decidedCardFallbackText(entry: HofEntry): string {
   return `Hall of fame proposal ${entry.status}: ${entry.text}`;
 }
 
-function inductionBlocks(text: string, position: number): unknown[] {
+function inductionBlocks(text: string, position: number, permalink?: string): unknown[] {
+  const footer = permalink
+    ? `:trophy: Inducted by the admins. <${permalink}|The original take>. \`/hottake hof\` shows the whole hall.`
+    : ":trophy: Inducted by the admins. `/hottake hof` shows the whole hall.";
   return [
     {
       type: "section",
@@ -244,15 +260,37 @@ function inductionBlocks(text: string, position: number): unknown[] {
     },
     {
       type: "context",
-      elements: [{ type: "mrkdwn", text: "Inducted by the admins. `/hottake hof` shows the whole thing." }],
+      elements: [{ type: "mrkdwn", text: footer }],
     },
   ];
+}
+
+/** Best effort: the announcement reads fine without the link. */
+async function messagePermalink(
+  botToken: string,
+  channel: string,
+  ts: string | undefined,
+): Promise<string | undefined> {
+  if (!ts) return undefined;
+  try {
+    const result = await slackApi("chat.getPermalink", botToken, { channel, message_ts: ts });
+    return typeof result.permalink === "string" ? result.permalink : undefined;
+  } catch (error) {
+    console.warn("could not fetch the permalink for a hall of fame entry", {
+      channel,
+      messageTs: ts,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
 }
 
 // --------------------------------------------------------------- proposing
 
 export interface ProposeInput {
   text: string;
+  /** The message the take was posted as: proposals always point at one. */
+  sourceTs: string;
   proposedBy: string;
   sourceChannel: string;
   /** The channel the admins decide in: the card goes there. */
@@ -297,6 +335,7 @@ export async function proposeTake(
     proposedBy: input.proposedBy,
     proposedAt: Date.now(),
     sourceChannel: input.sourceChannel,
+    sourceTs: input.sourceTs,
   };
   await saveEntry(store, entry);
 
@@ -491,10 +530,11 @@ export async function applyHofDecision(
     }
 
     if (entry.status !== "inducted" || !position || entry.sourceChannel.length === 0) return;
+    const permalink = await messagePermalink(botToken, entry.sourceChannel, entry.sourceTs);
     await slackApi("chat.postMessage", botToken, {
       channel: entry.sourceChannel,
       text: `Hot take hall of fame #${position}: ${entry.text}`,
-      blocks: JSON.stringify(inductionBlocks(entry.text, position)),
+      blocks: JSON.stringify(inductionBlocks(entry.text, position, permalink)),
       unfurl_links: "false",
       unfurl_media: "false",
     });
@@ -514,10 +554,10 @@ export async function applyHofDecision(
 function hofHelp(): string {
   return [
     "*Hot take hall of fame*",
-    "`/hottake hof <take>` - propose a take",
     "`/hottake hof <message link>` - propose a take that is already posted",
     "`/hottake hof` - read the hall",
     "`/hottake hof remove <number>` - admin only",
+    "No link handy? Right click the take, copy its link. If it never got a vote, an admin runs `/hottake-admin vote <link>`.",
     "The admins decide in the review channel.",
   ].join("\n");
 }
@@ -529,41 +569,6 @@ function hofHelp(): string {
 export function hofSubcommand(text: string): string | null {
   const match = /^hof\b\s*([\s\S]*)$/i.exec(text.trim());
   return match ? (match[1] ?? "").trim() : null;
-}
-
-/**
- * A copied Slack message link, which is how you nominate a take someone else
- * posted without retyping it. The `?thread_ts=` tail Slack adds is ignored.
- */
-const MESSAGE_LINK =
-  /^<?https:\/\/[a-z0-9.-]*slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?[^\s>]*)?>?$/i;
-
-export function parseMessageLink(text: string): { channel: string; ts: string } | null {
-  const match = MESSAGE_LINK.exec(text.trim());
-  if (!match) return null;
-  return { channel: match[1], ts: `${match[2]}.${match[3]}` };
-}
-
-async function fetchLinkedTake(
-  botToken: string,
-  link: { channel: string; ts: string },
-): Promise<string> {
-  const result = await slackApi("conversations.history", botToken, {
-    channel: link.channel,
-    latest: link.ts,
-    oldest: link.ts,
-    inclusive: "true",
-    limit: "1",
-  });
-
-  const messages = Array.isArray(result.messages) ? (result.messages as { text?: unknown }[]) : [];
-  const text = messages
-    .map((message) => (typeof message.text === "string" ? message.text : ""))
-    .find((candidate) => candidate.trim().length > 0);
-
-  if (!text) throw new Error("that message has no text to nominate");
-  // A nominated `hot take: ...` should lose the prefix: the hall shows the take.
-  return truncateQuestion(text.replace(/^\s*hot\s+take\s*:\s*/i, "").trim());
 }
 
 export async function handleHofCommand(
@@ -606,12 +611,12 @@ export async function handleHofCommand(
     }
   }
 
-  // Anything else is the take itself. `propose` is optional because the short
-  // form is the one people will type.
-  const takeText =
+  // Anything else is a take that is already posted, which means a link to it.
+  // `propose` is optional because the short form is the one people will type.
+  const nomination =
     verb === "propose" || verb === "add" || verb === "nominate" ? rest.join(" ").trim() : trimmed;
 
-  if (takeText.length === 0) return ephemeral(hofHelp());
+  if (nomination.length === 0) return ephemeral(hofHelp());
   if (!store) {
     return ephemeral(
       ":warning: The hall of fame needs the VOTES KV namespace bound on this worker. Nothing was saved.",
@@ -623,45 +628,69 @@ export async function handleHofCommand(
     );
   }
 
+  const reference = parsePollReference(nomination, channel);
+  if (!reference) {
+    return ephemeral(
+      [
+        ":no_entry_sign: Proposals are links to takes that are already posted, not retyped takes.",
+        "Right click the take in Slack, copy its link, then run `/hottake hof <link>`.",
+        "If the post never got a vote, an admin can give it one with `/hottake-admin vote <link>` first.",
+      ].join("\n"),
+    );
+  }
+
   const queueChannel = await getReviewChannel(store, env.REVIEW_CHANNEL);
   if (!queueChannel) {
     return ephemeral(
       ":warning: There is nowhere to send hall of fame proposals yet. An admin runs `/hottake-reviewers channel` inside the channel that should hold the decisions, then proposes again. Nothing was lost, send it once more after.",
     );
   }
-  if (queueChannel === channel) {
+  if (queueChannel === reference.channel) {
     return ephemeral(
-      ":no_entry_sign: Propose a take from the channel it came from. This is the channel where the admins decide.",
+      ":no_entry_sign: That take is in the channel where the admins decide. Propose takes from the channel they were posted in.",
     );
   }
 
-  let submitted = takeText;
-  const link = parseMessageLink(takeText);
-  if (link) {
-    try {
-      submitted = await fetchLinkedTake(env.SLACK_BOT_TOKEN, link);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error("could not read the linked message for a hall of fame proposal", {
-        channel: link.channel,
-        ts: link.ts,
-        message: detail,
-      });
-      return ephemeral(
-        `:warning: I couldn't read that message (${detail}). Paste the take itself instead of the link.`,
-      );
-    }
-  } else if (submitted.length > QUESTION_MAX_LENGTH) {
+  const allowed = await getAllowedChannels(store, env.ALLOWED_CHANNELS);
+  if (!isAllowedChannel(allowed, reference.channel)) {
     return ephemeral(
-      `:warning: That take is ${submitted.length} characters and the limit is ${QUESTION_MAX_LENGTH}. Trim it and send it again.`,
+      `:no_entry_sign: That take is in <#${reference.channel}>, which is not enabled for hot takes yet. An admin enables it with \`/hottake-join\` in that channel.`,
     );
   }
+
+  let message;
+  try {
+    message = await readMessage(env.SLACK_BOT_TOKEN, reference);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error("could not read the linked message for a hall of fame proposal", {
+      channel: reference.channel,
+      ts: reference.ts,
+      message: detail,
+    });
+    return ephemeral(
+      `:warning: I couldn't read that message (${detail}). Check the link points at a message in a channel I can see.`,
+    );
+  }
+
+  if (!message.take) {
+    return ephemeral(
+      [
+        ":no_entry_sign: That post isn't a take I recognise.",
+        "I read takes posted as `hot take: ...`, and the polls I post for anonymous submissions.",
+        `An admin can put a vote on it with \`/hottake-admin vote https://slack.com/archives/${reference.channel}/p${reference.ts.replace(".", "")}\`, and then it can be proposed.`,
+      ].join("\n"),
+    );
+  }
+
+  const submitted = truncateQuestion(message.take);
 
   try {
     const outcome = await proposeTake(store, env.SLACK_BOT_TOKEN, {
       text: submitted,
+      sourceTs: reference.ts,
       proposedBy: actorId,
-      sourceChannel: channel,
+      sourceChannel: reference.channel,
       queueChannel,
     });
 
@@ -678,7 +707,7 @@ export async function handleHofCommand(
     }
 
     return ephemeral(
-      ":trophy: Sent to the admins. If they induct it, it posts back here as a hall of fame entry.",
+      `:trophy: Sent to the admins. If they induct it, it posts in <#${reference.channel}> as a hall of fame entry.`,
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
