@@ -108,6 +108,7 @@ its Slack message link or timestamp:
 
 ```
 /hottake-admin recent
+/hottake-admin vote <message link>          add a vote to a take the bot missed
 /hottake-admin close <message link or timestamp>
 /hottake-admin open <message link or timestamp>
 /hottake-admin reset <message link or timestamp>
@@ -118,6 +119,12 @@ These commands only affect polls the bot has tracked since this version was
 deployed; they cannot delete a user's original message. Close disables voting
 and re-opening restores the buttons. Reset clears that poll's votes. Delete
 removes the bot's poll reply and its stored votes.
+
+`vote` is the manual escape hatch: it takes any message in an enabled channel
+that the bot did not read as a take (wrong wording, or posted before the channel
+was enabled) and puts a normal poll under it, threaded on the original. It
+refuses a post the bot already recognised, a post that already has a poll under
+it, and a channel that is not enabled for hot takes.
 
 Admins can also configure a per-channel welcome/instructions anchor:
 
@@ -144,11 +151,18 @@ The hall of fame is the short list of takes that survived. It lives in KV, not
 in a channel, so it does not scroll away.
 
 ```
-/hottake hof <take>          propose a take
-/hottake hof <message link>  propose one that is already posted
+/hottake hof <message link>  propose a take that is already posted
 /hottake hof                 read the hall
 /hottake hof remove <number> admin: take an entry out
 ```
+
+Proposals are links, not retyped takes: right click the post, copy its link,
+paste it. A proposal is only accepted for a post the bot recognises as a take,
+either a human `hot take: ...` message or one of the bot's own polls (which is
+how anonymous submissions get nominated, since there is no message to link).
+A post the bot never picked up is refused, with `/hottake-admin vote <link>` as
+the way to give it a vote first. The take's channel has to be enabled for hot
+takes, and it has to be a different channel from the decision channel.
 
 It rides on `/hottake` on purpose: a new slash command means editing the app
 config, reinstalling, and waiting for Slack, and the subcommand needs none of
@@ -156,13 +170,13 @@ that. `/hottake-hof` is routed identically if you do register it.
 
 A proposal is not an induction. It becomes a card in the review channel (the one
 `/hottake-reviewers channel` sets, or `REVIEW_CHANNEL`), with an **Induct** and
-a **Reject** button, and only a bot admin can click either. A proposal from any
-other channel, or from the decision channel itself, is refused with an
-explanation. Proposals are kept for 90 days, inducted entries forever.
+a **Reject** button, and only a bot admin can click either. Proposals are kept
+for 90 days, inducted entries forever.
 
 Inducting repaints the card and posts the take back into the channel it was
-proposed in as `Hot take hall of fame #n`. Numbers are induction order and stay
-put, so `remove` shifts the entries above the gap down by one.
+posted in as `Hot take hall of fame #n`, with a link to the original take.
+Numbers are induction order and stay put, so `remove` shifts the entries above
+the gap down by one.
 
 The same take cannot be proposed twice: the text is fingerprinted into KV, so a
 duplicate answers "already in the hall", "already waiting on the admins", or

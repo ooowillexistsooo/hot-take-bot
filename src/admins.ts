@@ -8,14 +8,17 @@ import {
   getChannelAnchor,
   getTrackedPoll,
   listTrackedPolls,
+  postHotTakePoll,
   removeChannelAnchor,
   replaceChannelAnchor,
   refreshTrackedPoll,
   setPollClosed,
+  truncateQuestion,
 } from "./polls";
 import type { ReviewStore } from "./review";
 import { mentionList, parseReviewerInput, splitIds } from "./reviewers";
 import { slackApi } from "./slack";
+import { findPollReply, readMessage } from "./takes";
 import { resetVotes, tallyVotes } from "./votes";
 
 const ADMINS_KEY = "config:admins";
@@ -112,11 +115,12 @@ function adminHelp(): string {
     "`/hottake-admin close <message link or timestamp>` - stop voting",
     "`/hottake-admin open <message link or timestamp>` - reopen voting",
     "`/hottake-admin reset <message link or timestamp>` - clear votes",
+    "`/hottake-admin vote <message link>` - add a vote to a take the bot missed",
     "`/hottake-admin delete <message link or timestamp>` - delete a bot poll",
     "`/hottake-admin admins [add|remove @person]` - manage admins",
     "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
-    "Hall of fame: read it with `/hottake hof`, propose with `/hottake hof <take>`,",
+    "Hall of fame: read it with `/hottake hof`, propose with `/hottake hof <message link>`,",
     "induct or reject the card in the review channel, remove with `/hottake hof remove <number>`.",
     "Only tracked bot polls can be changed or deleted. A timestamp must be for a poll reply.",
   ].join("\n");
@@ -306,6 +310,46 @@ export async function handleJoinCommand(
   });
 }
 
+/**
+ * Puts a vote on a take the bot never picked up, e.g. a message with the take
+ * spelled differently, or one posted before the channel was enabled. The poll
+ * goes threaded under the original so the message itself stays untouched.
+ */
+async function runManualVote(env: AdminEnv, reference: PollReference): Promise<string> {
+  const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
+  if (!isAllowedChannel(allowed, reference.channel)) {
+    throw new Error(
+      `#${reference.channel} is not enabled for hot takes, so votes there would not count. Enable it with /hottake-join in that channel first`,
+    );
+  }
+
+  const message = await readMessage(env.SLACK_BOT_TOKEN, reference);
+  if (message.take) {
+    throw new Error(
+      "the bot already read that post as a take, so it should have its own vote. If it did not, the channel was probably not enabled when it was posted",
+    );
+  }
+
+  const existing = await findPollReply(env.SLACK_BOT_TOKEN, reference);
+  if (existing) {
+    throw new Error("that message already has a vote under it");
+  }
+
+  // The poll message line is the fallback text, so pasting the take in keeps
+  // the vote readable in a client that cannot render blocks.
+  const question = truncateQuestion(message.text.replace(/\s+/g, " ").trim());
+  if (question.length === 0) throw new Error("that message has no text to vote on");
+
+  const poll = await postHotTakePoll(
+    env.SLACK_BOT_TOKEN,
+    reference.channel,
+    question,
+    message.ts,
+    env.VOTES,
+  );
+  return `:white_check_mark: Added a vote to that take in <#${reference.channel}>.`;
+}
+
 export async function handleAdminCommand(
   env: AdminEnv,
   params: URLSearchParams,
@@ -319,6 +363,18 @@ export async function handleAdminCommand(
 
   if (action.length === 0 || action === "help") return ephemeral(adminHelp());
   if (action === "admins") return manageAdmins(env, rest.join(" "));
+
+  if (action === "vote") {
+    const reference = parsePollReference(rest.join(" ").trim(), access.channel);
+    if (!reference) {
+      return ephemeral(
+        "Usage: `/hottake-admin vote <message link>` - put a vote on a take the bot did not pick up. Right click the message, copy its link.",
+      );
+    }
+    return deferAdminOperation(params, ctx, "Adding a vote", () =>
+      runManualVote(env, reference),
+    );
+  }
 
   if (action === "recent") {
     const store = env.VOTES;
