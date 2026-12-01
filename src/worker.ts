@@ -5,6 +5,7 @@ import {
   handleJoinCommand,
 } from "./admins";
 import { getAllowedChannels, isAllowedChannel } from "./channels";
+import { applyHofDecision, handleHofCommand, hofSubcommand, parseHofAction } from "./hof";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
 import { postHotTakePoll, refreshChannelAnchor } from "./polls";
 import {
@@ -299,8 +300,16 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
     );
   }
 
+  // The hall of fame rides on /hottake, so it works without registering another
+  // slash command in the app config. /hottake-hof is accepted too, for the day
+  // that command exists.
+  const hofText = command === "/hottake-hof" ? text : hofSubcommand(text);
+  if (hofText !== null) return handleHofCommand(env, params, hofText);
+
   if (text.length === 0) {
-    return ephemeral("Usage: `/hottake <your hot take>` - give me something to vote on.");
+    return ephemeral(
+      "Usage: `/hottake <your hot take>` - give me something to vote on. `/hottake hof` is the hall of fame.",
+    );
   }
 
   const submitterId = params.get("user_id") ?? "unknown";
@@ -488,6 +497,27 @@ async function handleInteractions(
 
   // Review cards and vote buttons share one interactions URL, so the action id
   // decides which handler runs.
+  const hof = parseHofAction(payload);
+  if (hof) {
+    const admins = await getAdmins(env.VOTES, env.ADMINS);
+    const result = await applyHofDecision(hof, env.SLACK_BOT_TOKEN, env.VOTES, admins);
+
+    if (result.finish) {
+      const finish = result.finish;
+      ctx.waitUntil(
+        finish().catch((error: unknown) => {
+          console.error("failed to finish the hall of fame decision", {
+            entry: hof.id,
+            decision: hof.decision,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
+    }
+
+    return jsonResponse({ text: result.text });
+  }
+
   const review = parseReviewAction(payload);
   if (review) {
     const result = await applyReview(review, env.SLACK_BOT_TOKEN, env.VOTES);

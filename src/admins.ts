@@ -116,6 +116,8 @@ function adminHelp(): string {
     "`/hottake-admin admins [add|remove @person]` - manage admins",
     "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
+    "Hall of fame: read it with `/hottake hof`, propose with `/hottake hof <take>`,",
+    "induct or reject the card in the review channel, remove with `/hottake hof remove <number>`.",
     "Only tracked bot polls can be changed or deleted. A timestamp must be for a poll reply.",
   ].join("\n");
 }
