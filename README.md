@@ -138,6 +138,40 @@ so the bot can reply there without changing `ALLOWED_CHANNELS` and redeploying.
 Configure `/hottake-admin`, `/hottake-anchor`, and `/hottake-join` as Slack slash
 commands pointing to the existing `/slack/commands` URL.
 
+## Hall of fame
+
+The hall of fame is the short list of takes that survived. It lives in KV, not
+in a channel, so it does not scroll away.
+
+```
+/hottake hof <take>          propose a take
+/hottake hof <message link>  propose one that is already posted
+/hottake hof                 read the hall
+/hottake hof remove <number> admin: take an entry out
+```
+
+It rides on `/hottake` on purpose: a new slash command means editing the app
+config, reinstalling, and waiting for Slack, and the subcommand needs none of
+that. `/hottake-hof` is routed identically if you do register it.
+
+A proposal is not an induction. It becomes a card in the review channel (the one
+`/hottake-reviewers channel` sets, or `REVIEW_CHANNEL`), with an **Induct** and
+a **Reject** button, and only a bot admin can click either. A proposal from any
+other channel, or from the decision channel itself, is refused with an
+explanation. Proposals are kept for 90 days, inducted entries forever.
+
+Inducting repaints the card and posts the take back into the channel it was
+proposed in as `Hot take hall of fame #n`. Numbers are induction order and stay
+put, so `remove` shifts the entries above the gap down by one.
+
+The same take cannot be proposed twice: the text is fingerprinted into KV, so a
+duplicate answers "already in the hall", "already waiting on the admins", or
+"already turned down" instead of posting a second card. Removal clears the
+fingerprint, so a removed take can come back.
+
+Nothing here needs a new scope. Reading a pasted message link to get its text
+uses `channels:history`, which the bot already needs for takes.
+
 ## Why the old version never replied
 
 The previous code called `polls.add`, which is not a Slack Web API method
