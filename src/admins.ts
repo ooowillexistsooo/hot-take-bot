@@ -271,6 +271,23 @@ async function runPollAction(
     : ":white_check_mark: Voting reopened for this poll.";
 }
 
+/** Turns a conversations.join failure into something the person can act on. */
+function explainJoinFailure(errorText: string): string {
+  if (errorText.includes("missing_scope")) {
+    return [
+      ":lock: The bot token cannot join channels by itself: the app is missing the `channels:join` scope.",
+      "Add `channels:join` under OAuth scopes, reinstall the app so the token picks it up, then run `/hottake-join` again.",
+    ].join("\n");
+  }
+  if (errorText.includes("channel_not_found") || errorText.includes("is_private")) {
+    return ":lock: Slack would not let the bot add itself to this channel. Private channels take an invite, not a join.";
+  }
+  if (errorText.includes("not_in_channel")) {
+    return ":lock: Slack says the bot is not a member of this channel yet.";
+  }
+  return `:warning: Slack refused the join: ${errorText}`;
+}
+
 export async function handleJoinCommand(
   env: AdminEnv,
   params: URLSearchParams,
@@ -278,28 +295,53 @@ export async function handleJoinCommand(
 ): Promise<Response> {
   const access = await requireAdmin(env, params, false);
   if (isResponse(access)) return access;
-  if (!access.channel.startsWith("C")) {
-    return ephemeral(":warning: Run `/hottake-join` inside the public channel you want the bot to join.");
+
+  const channel = access.channel;
+  if (channel.length === 0) {
+    return ephemeral(
+      ":warning: Slack did not say which channel this came from. Run `/hottake-join` inside the channel you want to test in.",
+    );
   }
+  if (channel.startsWith("D")) {
+    return ephemeral(
+      ":warning: Run `/hottake-join` inside the channel the bot should join, not in a DM with it.",
+    );
+  }
+
   const store = env.VOTES;
   if (!store) return ephemeral(":warning: Joining a test channel needs the VOTES KV namespace.");
 
   return deferAdminOperation(params, ctx, "Join testing channel", async () => {
-    const result = await slackApi("conversations.join", env.SLACK_BOT_TOKEN, {
-      channel: access.channel,
-    });
-    const joined = result.channel as { id?: unknown; name?: unknown } | undefined;
-    if (joined?.id !== access.channel) {
-      throw new Error("conversations.join returned no matching channel");
-    }
+    let name = "";
+    let joinProblem: string | null = null;
     try {
-      await enableTestingChannel(store, access.channel);
+      const result = await slackApi("conversations.join", env.SLACK_BOT_TOKEN, { channel });
+      const joined = result.channel as { id?: unknown; name?: unknown } | undefined;
+      if (joined?.id !== channel) {
+        throw new Error("conversations.join returned no matching channel");
+      }
+      if (typeof joined.name === "string") name = ` #${joined.name}`;
+    } catch (error) {
+      joinProblem = error instanceof Error ? error.message : String(error);
+    }
+
+    // Enabling the channel is the half that makes polls work, and it does not
+    // depend on the join: a channel the bot was invited to should end up
+    // enabled even when the bot cannot add itself to it.
+    try {
+      await enableTestingChannel(store, channel);
     } catch (error) {
       throw new Error(
-        `the bot joined, but enabling the channel for polls failed: ${error instanceof Error ? error.message : String(error)}`,
+        `enabling this channel for polls failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const name = typeof joined.name === "string" ? ` #${joined.name}` : "";
+
+    if (joinProblem) {
+      return [
+        explainJoinFailure(joinProblem),
+        `I enabled <#${channel}> for hot-take polls anyway. If the bot is not in the channel yet, invite it with \`/invite @the hot take bot\`.`,
+      ].join("\n");
+    }
     return `:white_check_mark: Joined${name} and enabled it for hot-take polls.`;
   });
 }

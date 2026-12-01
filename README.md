@@ -135,6 +135,13 @@ the `VOTES` KV namespace to store its text and message timestamp.
 Admins can join and enable a public testing channel by running `/hottake-join`
 inside that channel. The channel is added to the persisted testing allowlist,
 so the bot can reply there without changing `ALLOWED_CHANNELS` and redeploying.
+
+The join itself needs the `channels:join` scope on the bot token. A scope added
+to the app after it was installed does nothing until the app is reinstalled, and
+until then `conversations.join` fails with `missing_scope`. When that happens the
+command still enables the channel and says so, and the bot can be invited by
+hand with `/invite @the hot take bot`; the reply names the scope, so a silent
+failure is not one of the outcomes.
 Configure `/hottake-admin`, `/hottake-anchor`, and `/hottake-join` as Slack slash
 commands pointing to the existing `/slack/commands` URL.
 
