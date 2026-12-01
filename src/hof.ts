@@ -630,12 +630,19 @@ export async function handleHofCommand(
 
   const reference = parsePollReference(nomination, channel);
   if (!reference) {
+    const pastedALink = /(?:https?:\/\/|slack:\/\/)/i.test(nomination);
     return ephemeral(
-      [
-        ":no_entry_sign: Proposals are links to takes that are already posted, not retyped takes.",
-        "Right click the take in Slack, copy its link, then run `/hottake hof <link>`.",
-        "If the post never got a vote, an admin can give it one with `/hottake-admin vote <link>` first.",
-      ].join("\n"),
+      pastedALink
+        ? [
+            ":no_entry_sign: I could not find a message in that link.",
+            "A Slack message link looks like https://yourworkspace.slack.com/archives/C0123456/p1796107000000100 - right click the take, Copy link, and paste the whole thing.",
+            "If the post never got a vote, an admin can give it one with `/hottake-admin vote <link>` first.",
+          ].join("\n")
+        : [
+            ":no_entry_sign: Proposals are links to takes that are already posted, not retyped takes.",
+            "Right click the take in Slack, copy its link, then run `/hottake hof <link>`.",
+            "If the post never got a vote, an admin can give it one with `/hottake-admin vote <link>` first.",
+          ].join("\n"),
     );
   }
 

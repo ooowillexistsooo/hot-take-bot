@@ -164,7 +164,12 @@ in a channel, so it does not scroll away.
 ```
 
 Proposals are links, not retyped takes: right click the post, copy its link,
-paste it. A proposal is only accepted for a post the bot recognises as a take,
+paste it. Any shape Slack gives you works: the plain
+`https://ws.slack.com/archives/C123/p1796107000000100` link, the same wrapped in
+`<...>`, a link with a `|label` after it, the `app.slack.com` client link, a
+`slack://channel?…` deep link, or a raw `1796107000.000100` timestamp.
+
+A proposal is only accepted for a post the bot recognises as a take,
 either a human `hot take: ...` message or one of the bot's own polls (which is
 how anonymous submissions get nominated, since there is no message to link).
 A post the bot never picked up is refused, with `/hottake-admin vote <link>` as
