@@ -221,10 +221,18 @@ be created from code:
    `hottake_delete_message` and `delete_bot_message` are accepted aliases.
 4. Save, and reinstall the app if Slack asks for it.
 
-Shortcuts post to the same `/slack/interactions` URL as the vote buttons; the
-payload arrives as `type: "shortcut"` carrying that callback id. The admin check
-is the same `ADMINS` list as the commands above, and a callback id the bot does
-not recognise is answered with a note naming the one it expects.
+Shortcuts post to the same `/slack/interactions` URL as the vote buttons, and a
+**message** shortcut arrives as `type: "message_action"` carrying that callback
+id (`type: "shortcut"` is a global shortcut, a different thing, and answering
+only that one makes the menu entry look dead: the request gets an empty `200` and
+nothing appears). The admin check is the same `ADMINS` list as the commands
+above, and a callback id the bot does not recognise is answered with a note
+naming the one it expects.
+
+The reply goes to the payload's `response_url`, which every message shortcut
+carries and which shows the message only to the person who clicked. The request
+itself is acknowledged immediately, before the delete and its cleanup run, so a
+cold start cannot miss Slack's three seconds.
 
 ## Hall of fame
 
@@ -391,6 +399,7 @@ Then type `hot take: test` in an allowed channel.
 | `POST /slack/interactions` `401` | Interactivity URL is set but the signing secret differs |
 | button click, no `POST /slack/interactions` at all | Interactivity is off in the app config |
 | `unknown message shortcut` naming a callback id | the message shortcut's callback id in the app config is not `hottake_delete_bot_message` |
+| shortcut in the message menu does nothing at all, no reply | the app config has it as a **global** shortcut, not an **On messages** one, so Slack sends it a different payload the bot does not answer |
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
 | `lock: could not delete a message` with `cant_delete_message` | the lock tried the bot token; set `SLACK_ADMIN_TOKEN` to a workspace admin's user token |
 | `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
