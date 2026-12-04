@@ -149,8 +149,52 @@ until then `conversations.join` fails with `missing_scope`. When that happens th
 command still enables the channel and says so, and the bot can be invited by
 hand with `/invite @the hot take bot`; the reply names the scope, so a silent
 failure is not one of the outcomes.
+
+## Channel lock
+
+Admins can close a channel so that only admins can post:
+
+```
+/hottake lock       close this channel
+/hottake lock off   open it again
+/hottake unlock     same thing
+```
+
+It works in any channel the bot is in, not only the ones enabled for hot takes,
+because a lock is a moderation tool. The state lives in KV under
+`config:locked:<channel>`, so a redeploy does not quietly reopen a channel.
+Locking posts one notice in the channel and refuses new `/hottake` submissions
+from anyone who is not an admin.
+
+Slack's real "who can post here" setting is `admin.conversations.setConversationPrefs`,
+which only works for an app installed on an entire Enterprise org with the
+`admin.conversations:write` admin scope. A workspace app cannot call it, so this
+lock is enforced from message events: while a channel is locked, a message from
+someone who is not a bot admin is deleted as it arrives and the sender gets one
+ephemeral note an hour explaining why. Admins are left alone, so they can still
+post takes.
+
+Deleting somebody else's message is the part Slack withholds from bots.
+`chat.delete` with a bot token removes only the bot's own messages and answers
+`cant_delete_message` for anyone else's. A user token belonging to a workspace
+admin can remove other people's messages, so give the worker one:
+
+```sh
+npx wrangler secret put SLACK_ADMIN_TOKEN
+```
+
+That token has to come from someone who may delete other people's messages in
+the channel (an admin or owner). Add `chat:write` under **User Token Scopes** in
+the app config and reinstall so the install hands over a user token as well as
+the bot token. Without the secret the lock still refuses new takes and tells
+people the channel is closed, but it cannot remove what they post, and the
+`/hottake lock` reply says exactly that rather than pretending the channel is
+shut.
+
 Configure `/hottake-admin`, `/hottake-anchor`, and `/hottake-join` as Slack slash
-commands pointing to the existing `/slack/commands` URL.
+commands pointing to the existing `/slack/commands` URL. `/hottake-lock` is
+optional: like the hall of fame, the lock rides on `/hottake` so it works without
+another command registration.
 
 ## Hall of fame
 
@@ -247,6 +291,7 @@ it.
      `/hottake-anchor`, and `/hottake-join`, all with Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/commands`. One URL,
      because Slack posts all commands as a `command=...` form body.
+     `/hottake-lock` is optional, for the channel lock below.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
      this the buttons render and then do nothing when clicked.
@@ -260,6 +305,9 @@ it.
      `reactions:write` is no longer needed. After changing scopes, **reinstall
      the app**: scope changes do not apply to an existing install, and Slack
      silently drops channel messages until you do.
+   - **User Token Scopes** → `chat:write`, only if you want a working channel
+     lock. That is what lets `SLACK_ADMIN_TOKEN` delete other people's messages;
+     the bot token cannot. See [Channel lock](#channel-lock).
 
 6. Put the channel id in `ALLOWED_CHANNELS`, at least one admin Slack user ID in
    `ADMINS`, and reviewer ids in `REVIEWERS` (empty string = no review) in
@@ -286,6 +334,7 @@ config:reviewers   comma separated reviewer ids, wins over the REVIEWERS var
 config:admins      comma separated admin ids, wins over the ADMINS var
 config:anchor:<channel>  channel anchor text and the bot message timestamp
 config:test_channels  extra channels enabled by /hottake-join
+config:locked:<channel>  who locked the channel and when; deleted on unlock
 poll:<channel>:<ts>      question and open/closed state for an administered poll
 ```
 
@@ -309,6 +358,7 @@ Then type `hot take: test` in an allowed channel.
 | `POST /slack/interactions` `401` | Interactivity URL is set but the signing secret differs |
 | button click, no `POST /slack/interactions` at all | Interactivity is off in the app config |
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
+| `lock: could not delete a message` with `cant_delete_message` | the lock tried the bot token; set `SLACK_ADMIN_TOKEN` to a workspace admin's user token |
 | `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
 | `left alone: no stored poll and no take text` | vote stored, but the message was not repainted because neither the KV poll record nor the button carried the take; only old polls do this |
 | `take queued for review` with `queue: dm` | no review channel set, cards go to each reviewer's DM |

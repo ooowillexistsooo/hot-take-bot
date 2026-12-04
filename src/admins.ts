@@ -191,6 +191,8 @@ function adminHelp(): string {
     "`/hottake-admin admins [add|remove @person]` - manage admins",
     "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
+    "`/hottake lock` - close this channel to everyone but admins",
+    "`/hottake lock off` - open it again",
     "Hall of fame: read it with `/hottake hof`, propose with `/hottake hof <message link>`,",
     "induct or reject the card in the review channel, remove with `/hottake hof remove <number>`.",
     "Only tracked bot polls can be changed or deleted. A timestamp must be for a poll reply.",
@@ -249,7 +251,7 @@ function deferAdminOperation(
   return ephemeral(`:hourglass_flowing_sand: ${label} in progress.`);
 }
 
-async function requireAdmin(
+export async function requireAdmin(
   env: AdminEnv,
   params: URLSearchParams,
   checkAllowedChannel = true,

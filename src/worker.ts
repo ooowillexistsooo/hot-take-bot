@@ -7,6 +7,12 @@ import {
 import { getAllowedChannels, isAllowedChannel } from "./channels";
 import { applyHofDecision, handleHofCommand, hofSubcommand, parseHofAction } from "./hof";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
+import {
+  enforceChannelLock,
+  handleLockCommand,
+  isChannelLocked,
+  lockSubcommand,
+} from "./lock";
 import { postHotTakePoll, refreshChannelAnchor } from "./polls";
 import {
   applyReview,
@@ -46,6 +52,12 @@ export interface Env {
   REVIEW_CHANNEL?: string;
   /** KV namespace holding the votes, pending reviews and the reviewer list. */
   VOTES?: ReviewStore;
+  /**
+   * Wrangler secret, optional. A user token (xoxp) from a workspace admin, used
+   * only to delete other people's messages while a channel is locked. Without
+   * it a lock can ask people to stop but cannot remove what they posted.
+   */
+  SLACK_ADMIN_TOKEN?: string;
 }
 
 /** "hot take: <question>" per line, case insensitive. */
@@ -235,6 +247,10 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
   // Acknowledge Slack immediately; KV and Web API work happens after the response.
   ctx.waitUntil(
     (async () => {
+      // A locked channel swallows the message before anything else looks at it,
+      // so a take posted in there neither becomes a poll nor touches the anchor.
+      if (await enforceChannelLock(env, channelId, sourceTs, submitterId)) return;
+
       const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
       if (!isAllowedChannel(allowed, channelId)) {
         if (match) {
@@ -291,6 +307,16 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   if (command === "/hottake-anchor") return handleAnchorCommand(env, params, ctx, text);
   if (command === "/hottake-join") return handleJoinCommand(env, params, ctx);
 
+  // Locking is a moderation tool, so it works in any channel the bot is in, not
+  // only the ones enabled for hot takes. Like the hall of fame it rides on
+  // /hottake to avoid registering another slash command, and /hottake-lock is
+  // accepted for the day that command exists.
+  if (command === "/hottake-lock") return handleLockCommand(env, params, text);
+  if (command === "/hottake") {
+    const lockText = lockSubcommand(text);
+    if (lockText !== null) return handleLockCommand(env, params, lockText);
+  }
+
   const channel = params.get("channel_id");
 
   const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
@@ -313,6 +339,18 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   }
 
   const submitterId = params.get("user_id") ?? "unknown";
+
+  // Message events in a locked channel get deleted; this covers the ephemeral
+  // route in, so nobody types a take and wonders where it went.
+  if (await isChannelLocked(env.VOTES, channel)) {
+    const admins = await getAdmins(env.VOTES, env.ADMINS);
+    if (!admins.includes(submitterId)) {
+      return ephemeral(
+        ":lock: This channel is locked, so new hot takes are paused. An admin can open it with `/hottake lock off`.",
+      );
+    }
+  }
+
   const reviewers = await getReviewers(env.VOTES, env.REVIEWERS);
 
   if (reviewers.length > 0) {
