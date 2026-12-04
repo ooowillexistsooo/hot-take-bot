@@ -11,9 +11,12 @@ import type { VoteStore } from "./votes";
 /**
  * Message shortcuts: right-click (or ···) a message → Apps → this shortcut.
  * Slack posts the same form-encoded `payload` field to /slack/interactions, but
- * with `type: "shortcut"` and a `callback_id` instead of `actions`. Message
- * shortcuts are registered in the app config, so the callback id here has to
- * match what is typed there. Documented in the README.
+ * with a `callback_id` instead of `actions`. A message shortcut arrives as
+ * `type: "message_action"`; only global shortcuts use `type: "shortcut"`, and
+ * treating the two as one is why a shortcut can look like it does nothing at
+ * all. Message shortcuts also carry a `response_url`, which is where the reply
+ * goes. The callback id is registered in the app config, so it has to match
+ * what is typed there. Documented in the README.
  */
 export const ACTION_DELETE_BOT_MESSAGE = "hottake_delete_bot_message";
 
@@ -28,9 +31,15 @@ const DELETE_CALLBACKS = new Set([
 export interface MessageShortcutPayload {
   type?: string;
   callback_id?: string;
+  response_url?: string;
   user?: { id?: string };
   channel?: { id?: string };
   message?: { ts?: string; user?: string; bot_id?: string; text?: string };
+}
+
+/** Payload types that mean "a shortcut was used", not a button press. */
+export function isShortcutPayload(type: string | undefined): boolean {
+  return type === "message_action" || type === "shortcut";
 }
 
 export interface ShortcutEnv {
@@ -55,8 +64,13 @@ async function botUserId(botToken: string): Promise<string> {
   return id;
 }
 
-function ephemeralBody(text: string): Record<string, unknown> {
-  return { response_type: "ephemeral", text };
+/**
+ * Turns the reply text into the answer for the interaction. The text is sent by
+ * `replyToShortcut`, because a shortcut's answer goes to its `response_url`
+ * rather than back through the request body.
+ */
+function reply(text: string): string {
+  return text;
 }
 
 function capitalize(text: string): string {
@@ -73,17 +87,17 @@ function errorText(error: unknown): string {
  * no admin user token is involved: this is the one deletion path that works
  * with the bot token alone.
  *
- * Returns the JSON body to answer the interaction with.
+ * Returns the text to show the admin who used the shortcut.
  */
 export async function handleMessageShortcut(
   env: ShortcutEnv,
   payload: MessageShortcutPayload,
-): Promise<Record<string, unknown>> {
+): Promise<string> {
   const callbackId = payload.callback_id ?? "";
 
   if (!DELETE_CALLBACKS.has(callbackId)) {
     console.warn("unknown message shortcut", { callbackId });
-    return ephemeralBody(
+    return reply(
       `:warning: I got a shortcut called \`${callbackId || "(none)"}\`, but the only one I handle is \`${ACTION_DELETE_BOT_MESSAGE}\`. Check the shortcut's callback id in the app config.`,
     );
   }
@@ -93,12 +107,12 @@ export async function handleMessageShortcut(
   const ts = payload.message?.ts ?? "";
 
   if (!userId || !channel || !ts) {
-    return ephemeralBody(":warning: I couldn't tell which message you meant. Try the shortcut again on the message itself.");
+    return reply(":warning: I couldn't tell which message you meant. Try the shortcut again on the message itself.");
   }
 
   const admins = await getAdmins(env.VOTES, env.ADMINS);
   if (!admins.includes(userId)) {
-    return ephemeralBody(":lock: Only configured bot admins can delete bot messages.");
+    return reply(":lock: Only configured bot admins can delete bot messages.");
   }
 
   let botId = "";
@@ -111,7 +125,7 @@ export async function handleMessageShortcut(
   }
 
   if (botId && payload.message?.user && payload.message.user !== botId) {
-    return ephemeralBody(
+    return reply(
       ":no_entry_sign: That message isn't mine, and Slack only lets a bot delete its own messages. An admin has to remove that one by hand.",
     );
   }
@@ -127,7 +141,7 @@ export async function handleMessageShortcut(
       alreadyGone = true;
     } else {
       console.error("shortcut could not delete the message", { channel, ts, message });
-      return ephemeralBody(
+      return reply(
         `:warning: Slack wouldn't let me delete that message (\`${message}\`). If it isn't mine, only an admin's user token can remove it.`,
       );
     }
@@ -167,12 +181,59 @@ export async function handleMessageShortcut(
   const suffix = notes.length > 0 ? ` ${capitalize(notes.join(", "))}.` : "";
 
   if (alreadyGone) {
-    return ephemeralBody(`:wastebasket: That message was already gone.${suffix}`);
+    return reply(`:wastebasket: That message was already gone.${suffix}`);
   }
 
   if (!deleted) {
-    return ephemeralBody(":warning: Something went wrong deleting that message. Try again?");
+    return reply(":warning: Something went wrong deleting that message. Try again?");
   }
 
-  return ephemeralBody(`:wastebasket: Deleted.${suffix}`);
+  return reply(`:wastebasket: Deleted.${suffix}`);
+}
+
+/** Only the response urls Slack hands out are worth posting to. */
+function safeResponseUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && url.hostname === "hooks.slack.com" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Shows the result of the shortcut to the person who used it. A message
+ * shortcut payload carries a `response_url` that posts only to them, which is
+ * the one reply route Slack documents for shortcuts. If that is missing or
+ * refused, fall back to an ordinary ephemeral message.
+ */
+export async function replyToShortcut(
+  env: ShortcutEnv,
+  payload: MessageShortcutPayload,
+  text: string,
+): Promise<void> {
+  const url = safeResponseUrl(payload.response_url);
+  if (url) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ response_type: "ephemeral", text }),
+      });
+      if (response.ok) return;
+      console.warn("shortcut response_url refused the reply", { status: response.status });
+    } catch (error) {
+      console.warn("shortcut response_url failed", { message: errorText(error) });
+    }
+  }
+
+  const channel = payload.channel?.id ?? "";
+  const user = payload.user?.id ?? "";
+  if (!channel || !user) return;
+  try {
+    await slackApi("chat.postEphemeral", env.SLACK_BOT_TOKEN, { channel, user, text });
+  } catch (error) {
+    console.error("could not tell the admin what happened", { message: errorText(error) });
+  }
 }

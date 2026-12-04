@@ -14,7 +14,7 @@ import {
   lockSubcommand,
 } from "./lock";
 import { postHotTakePoll, refreshChannelAnchor } from "./polls";
-import { handleMessageShortcut, type MessageShortcutPayload } from "./shortcuts";
+import { handleMessageShortcut, isShortcutPayload, replyToShortcut, type MessageShortcutPayload } from "./shortcuts";
 import {
   applyReview,
   parseReviewAction,
@@ -532,10 +532,21 @@ async function handleInteractions(
     return textResponse("invalid payload", 400);
   }
 
-  // Message shortcuts come in on the same URL as button presses, but as
-  // type "shortcut" with a callback_id instead of actions.
-  if (payload.type === "shortcut") {
-    return jsonResponse(await handleMessageShortcut(env, payload));
+  // Shortcuts arrive on the same URL as button presses, with a callback_id
+  // instead of actions. A message shortcut is `message_action`; only a global
+  // shortcut is `shortcut`. Ack at once and answer through the shortcut's
+  // response_url, since deleting and checking the poll takes longer than
+  // Slack's three seconds on a cold start.
+  if (isShortcutPayload(payload.type)) {
+    ctx.waitUntil(
+      handleMessageShortcut(env, payload)
+        .then((text) => replyToShortcut(env, payload, text))
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error("message shortcut failed", { message });
+        }),
+    );
+    return jsonResponse({});
   }
 
   if (payload.type !== "block_actions") return jsonResponse({});
