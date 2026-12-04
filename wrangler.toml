@@ -33,6 +33,13 @@ REVIEW_CHANNEL = ""
 # Secrets are NOT set here. Create them once from the project root:
 #   npx wrangler secret put SLACK_SIGNING_SECRET
 #   npx wrangler secret put SLACK_BOT_TOKEN
+#   npx wrangler secret put SLACK_ADMIN_TOKEN   # optional, see channel lock below
+#
+# SLACK_ADMIN_TOKEN is a user token (xoxp) from a workspace admin. Slack only
+# lets a bot delete its own messages, so `/hottake lock` needs that token to
+# remove other people's posts. Without it the lock still refuses new takes and
+# tells people the channel is closed, but their posts stay up. Add `chat:write`
+# under User Token Scopes in the app config and reinstall to get one.
 
 # Votes live in KV. Create the namespace once, then uncomment and paste the id:
 #   npx wrangler kv namespace create VOTES
