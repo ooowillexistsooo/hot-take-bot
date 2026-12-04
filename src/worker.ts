@@ -8,6 +8,7 @@ import { getAllowedChannels, isAllowedChannel } from "./channels";
 import { applyHofDecision, handleHofCommand, hofSubcommand, parseHofAction } from "./hof";
 import { applyVote, parseVoteAction, type BlockActionPayload } from "./interactions";
 import { postHotTakePoll, refreshChannelAnchor } from "./polls";
+import { handleMessageShortcut, type MessageShortcutPayload } from "./shortcuts";
 import {
   applyReview,
   parseReviewAction,
@@ -486,11 +487,17 @@ async function handleInteractions(
   const payloadRaw = new URLSearchParams(rawBody).get("payload");
   if (!payloadRaw) return textResponse("missing payload", 400);
 
-  let payload: BlockActionPayload;
+  let payload: BlockActionPayload & MessageShortcutPayload;
   try {
-    payload = JSON.parse(payloadRaw) as BlockActionPayload;
+    payload = JSON.parse(payloadRaw) as BlockActionPayload & MessageShortcutPayload;
   } catch {
     return textResponse("invalid payload", 400);
+  }
+
+  // Message shortcuts come in on the same URL as button presses, but as
+  // type "shortcut" with a callback_id instead of actions.
+  if (payload.type === "shortcut") {
+    return jsonResponse(await handleMessageShortcut(env, payload));
   }
 
   if (payload.type !== "block_actions") return jsonResponse({});

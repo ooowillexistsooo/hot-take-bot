@@ -152,6 +152,36 @@ failure is not one of the outcomes.
 Configure `/hottake-admin`, `/hottake-anchor`, and `/hottake-join` as Slack slash
 commands pointing to the existing `/slack/commands` URL.
 
+## Deleting the bot's messages
+
+Admins can get rid of a bot post without copying timestamps around: right click
+(or `···`) a message, then **Apps → Delete bot message**. The bot deletes it,
+clears that poll's stored votes if it was a poll, and answers with an ephemeral
+note saying what happened. If the message was the channel anchor, it keeps the
+anchor text and drops the timestamp, so the next message in the channel posts a
+fresh one at the bottom.
+
+This is the one deletion path that needs no extra token: Slack lets a bot delete
+its own messages with the bot token it already has. Pointing it at someone
+else's message comes back `cant_delete_message`, and the reply says so rather
+than pretending it worked. `/hottake-admin delete` still exists for polls the
+bot tracked; the shortcut is for everything else it posted (review cards, hall
+of fame entries, announcements).
+
+The shortcut has to be registered once in the app config, since shortcuts can't
+be created from code:
+
+1. api.slack.com/apps → the hot take app → **Features → Shortcuts**.
+2. **Create New Shortcut** → **On messages**.
+3. Name it `Delete bot message`, callback ID `hottake_delete_bot_message`.
+   `hottake_delete_message` and `delete_bot_message` are accepted aliases.
+4. Save, and reinstall the app if Slack asks for it.
+
+Shortcuts post to the same `/slack/interactions` URL as the vote buttons; the
+payload arrives as `type: "shortcut"` carrying that callback id. The admin check
+is the same `ADMINS` list as the commands above, and a callback id the bot does
+not recognise is answered with a note naming the one it expects.
+
 ## Hall of fame
 
 The hall of fame is the short list of takes that survived. It lives in KV, not
@@ -249,7 +279,10 @@ it.
      because Slack posts all commands as a `command=...` form body.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
-     this the buttons render and then do nothing when clicked.
+     this the buttons render and then do nothing when clicked. Same page: add an
+     **On messages** shortcut with callback ID `hottake_delete_bot_message` if
+     you want admins to delete bot posts from the message menu, see
+     [Deleting the bot's messages](#deleting-the-bots-messages).
    - **OAuth scopes** → `chat:write`, `channels:history`, `pins:write`,
      `channels:join`, and `im:write` if you keep review cards in DMs.
      `pins:write` maintains the anchor pin; `channels:join` lets `/hottake-join`
@@ -308,6 +341,7 @@ Then type `hot take: test` in an allowed channel.
 | `failed to post hot take poll` with a Slack error name | token or scope problem, e.g. `missing_scope` |
 | `POST /slack/interactions` `401` | Interactivity URL is set but the signing secret differs |
 | button click, no `POST /slack/interactions` at all | Interactivity is off in the app config |
+| `unknown message shortcut` naming a callback id | the message shortcut's callback id in the app config is not `hottake_delete_bot_message` |
 | `VOTES KV namespace is not bound` | create the namespace and paste the id into `wrangler.toml` |
 | `failed to update vote counts` | `chat.update` failed: bot token lacks `chat:write` or the poll message was deleted |
 | `left alone: no stored poll and no take text` | vote stored, but the message was not repainted because neither the KV poll record nor the button carried the take; only old polls do this |
