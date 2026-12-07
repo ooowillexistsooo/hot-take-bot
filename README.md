@@ -112,6 +112,7 @@ its Slack message link or timestamp:
 /hottake-admin close <message link or timestamp>
 /hottake-admin open <message link or timestamp>
 /hottake-admin reset <message link or timestamp>
+/hottake-admin votes <up|mid|down> <number> <message link or timestamp>
 /hottake-admin delete <message link or timestamp>
 ```
 
@@ -119,6 +120,14 @@ These commands only affect polls the bot has tracked since this version was
 deployed; they cannot delete a user's original message. Close disables voting
 and re-opening restores the buttons. Reset clears that poll's votes. Delete
 removes the bot's poll reply and its stored votes.
+
+`votes` sets a count by hand when the real votes are not the number the poll
+should show, for example after a vote was lost or a tally has to be corrected.
+It stores the difference against the real votes rather than an absolute number,
+so the count still moves when people click afterwards; the number it sets is
+what the poll displays right away. A count that would go below zero is shown as
+zero, the number has to be an integer under 100000, and `reset` clears the hand
+set counts along with the real votes.
 
 `vote` is the manual escape hatch: it takes any message in an enabled channel
 that the bot did not read as a take (wrong wording, or posted before the channel
