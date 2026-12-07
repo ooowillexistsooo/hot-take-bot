@@ -18,6 +18,32 @@ behaviour was there long before anyone could see it.
 The `/hottake` command has no message to reply to, so that route posts the poll
 as a new message, from the bot, which is what keeps those takes anonymous.
 
+## Opting out
+
+Anyone can stop the bot reading their own messages:
+
+```
+/hottake opt out      # or /hottake optout, /hottake unsubscribe
+/hottake opt          # are you opted out?
+/hottake opt in       # back on
+```
+
+While opted out, a `hot take: ...` message from that person stays an ordinary
+message: no poll under it, no counts, no buttons. The first time in a day it
+skips one of their takes, it sends them an ephemeral note so the silence does not
+read as a bug. Nothing is posted for anyone else to see, and the take is never
+stored.
+
+`/hottake <take>` keeps working while opted out. That is the person asking for a
+poll, which is a different thing from the bot helping itself to their message.
+Admin tools are unaffected: `/hottake-admin vote <link>` can still put a poll
+under a message by hand.
+
+The state is per person and workspace-wide, stored at `config:optout:<user id>`.
+An unreadable KV counts as opted in, so a storage blip cannot start swallowing
+takes. If the channel is locked, the lock still wins, because a lock removes
+messages rather than deciding what to do with them.
+
 ## Review before posting
 
 With at least one reviewer set, anonymous `/hottake` submissions wait for a
@@ -338,7 +364,9 @@ it.
      `/hottake-anchor`, and `/hottake-join`, all with Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/commands`. One URL,
      because Slack posts all commands as a `command=...` form body.
-     `/hottake-lock` is optional, for the channel lock below.
+     `/hottake-lock` is optional, for the channel lock below, and opting out
+     ([above](#opting-out)) rides on `/hottake opt out`, so it needs no command
+     of its own; `/hottake-opt` is routed identically if you register it.
    - **Interactivity & Shortcuts** → toggle Interactivity on, Request URL
      `https://hottake-bot.<subdomain>.workers.dev/slack/interactions`. Without
      this the buttons render and then do nothing when clicked. Same page: add an
@@ -385,6 +413,7 @@ config:admins      comma separated admin ids, wins over the ADMINS var
 config:anchor:<channel>  channel anchor text and the bot message timestamp
 config:test_channels  extra channels enabled by /hottake-join
 config:locked:<channel>  who locked the channel and when; deleted on unlock
+config:optout:<user id>  when someone opted out of the bot reading their takes
 poll:<channel>:<ts>      question and open/closed state for an administered poll
 ```
 
