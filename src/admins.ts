@@ -19,7 +19,8 @@ import type { ReviewStore } from "./review";
 import { mentionList, parseReviewerInput, splitIds } from "./reviewers";
 import { slackApi } from "./slack";
 import { findPollReply, readMessage } from "./takes";
-import { resetVotes, tallyVotes } from "./votes";
+import { VOTE_LABEL } from "./blocks";
+import { resetVotes, setVoteCount, tallyVotes, type VoteChoice } from "./votes";
 
 const ADMINS_KEY = "config:admins";
 const ANCHOR_MAX_LENGTH = 2000;
@@ -186,6 +187,7 @@ function adminHelp(): string {
     "`/hottake-admin close <message link or timestamp>` - stop voting",
     "`/hottake-admin open <message link or timestamp>` - reopen voting",
     "`/hottake-admin reset <message link or timestamp>` - clear votes",
+    "`/hottake-admin votes <up|mid|down> <number> <message link or timestamp>` - set a vote count by hand",
     "`/hottake-admin vote <message link>` - add a vote to a take the bot missed",
     "`/hottake-admin delete <message link or timestamp>` - delete a bot poll",
     "`/hottake-admin admins [add|remove @person]` - manage admins",
@@ -311,6 +313,78 @@ async function manageAdmins(
 
   await saveAdmins(env.VOTES, next);
   return ephemeral(`:white_check_mark: Bot admins: ${mentionList(next)}`);
+}
+
+/** A cap so a typo cannot put an absurd number on a poll. */
+const MAX_MANUAL_COUNT = 100000;
+
+const VOTE_CHOICE_ALIASES: Record<string, VoteChoice> = {
+  up: "up",
+  upvote: "up",
+  upvotes: "up",
+  agree: "up",
+  mid: "mid",
+  middle: "mid",
+  meh: "mid",
+  down: "down",
+  downvote: "down",
+  downvotes: "down",
+  disagree: "down",
+};
+
+/**
+ * Reads the choice and the number out of `/hottake-admin votes up 40 <link>`.
+ * Order does not matter, so `votes 40 up <link>` works too, and whatever is
+ * left over is the poll reference.
+ */
+export function parseVoteCountEdit(tokens: string[]): {
+  choice: VoteChoice;
+  count: number;
+  rest: string[];
+} | null {
+  let choice: VoteChoice | null = null;
+  let count: number | null = null;
+  const rest: string[] = [];
+
+  for (const token of tokens) {
+    const alias = VOTE_CHOICE_ALIASES[token.toLowerCase()];
+    if (!choice && alias) {
+      choice = alias;
+      continue;
+    }
+    if (count === null && /^\d+$/.test(token)) {
+      count = Number(token);
+      continue;
+    }
+    rest.push(token);
+  }
+
+  if (!choice || count === null) return null;
+  return { choice, count, rest };
+}
+
+async function runVoteCountEdit(
+  env: AdminEnv,
+  reference: PollReference,
+  choice: VoteChoice,
+  count: number,
+): Promise<string> {
+  const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
+  if (!isAllowedChannel(allowed, reference.channel)) {
+    throw new Error("the poll must be in an ALLOWED_CHANNELS channel");
+  }
+  if (!env.VOTES) throw new Error("the VOTES KV namespace is not bound");
+
+  const poll = await getTrackedPoll(env.VOTES, reference.channel, reference.ts);
+  if (!poll) throw new Error("this is not a tracked bot poll, or its poll record is missing");
+
+  const tally = await setVoteCount(env.VOTES, poll.channel, poll.ts, choice, count);
+  await refreshTrackedPoll(env.SLACK_BOT_TOKEN, env.VOTES, poll);
+
+  return [
+    `:white_check_mark: ${VOTE_LABEL[choice]} set to *${count}* on that poll.`,
+    `Now: up ${tally.up} / mid ${tally.mid} / down ${tally.down}. Later real votes still count on top.`,
+  ].join("\n");
 }
 
 async function runPollAction(
@@ -488,6 +562,26 @@ export async function handleAdminCommand(
     }
     return deferAdminOperation(params, ctx, "Adding a vote", () =>
       runManualVote(env, reference),
+    );
+  }
+
+  if (action === "votes" || action === "count" || action === "setvotes") {
+    const parsed = parseVoteCountEdit(rest);
+    if (!parsed || parsed.count > MAX_MANUAL_COUNT) {
+      return ephemeral(
+        parsed && parsed.count > MAX_MANUAL_COUNT
+          ? `:warning: Keep the count at ${MAX_MANUAL_COUNT} or under.`
+          : "Usage: `/hottake-admin votes <up|mid|down> <number> <message link or timestamp>` - set a vote count by hand, e.g. `/hottake-admin votes up 40 <link>`. The choice and the number can go in either order.",
+      );
+    }
+    const reference = parsePollReference(parsed.rest.join(" ").trim(), access.channel);
+    if (!reference) {
+      return ephemeral(
+        "Which poll? Paste its message link or timestamp: `/hottake-admin votes up 40 <link>`.",
+      );
+    }
+    return deferAdminOperation(params, ctx, `Setting ${VOTE_LABEL[parsed.choice]} count`, () =>
+      runVoteCountEdit(env, reference, parsed.choice, parsed.count),
     );
   }
 

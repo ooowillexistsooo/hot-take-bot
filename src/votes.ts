@@ -50,6 +50,11 @@ function voteKey(channelId: string, takeTs: string, choice: VoteChoice, userId: 
   return `${baseKey(channelId, takeTs)}:${choice}:${userId}`;
 }
 
+/** Separate prefix from the vote keys: this holds one small JSON record, not a count. */
+function adjustKey(channelId: string, takeTs: string): string {
+  return `adjust:${channelId}:${takeTs}`;
+}
+
 /**
  * Records a click. Clicking the same button again removes the vote, clicking
  * any other one switches it, so nobody can vote twice on one take.
@@ -86,7 +91,82 @@ export async function recordVote(
   return "counted";
 }
 
-/** Counts every vote on one take. KV lists 1000 keys per page, so this pages. */
+/** Counts the real keys for one choice. KV lists 1000 keys per page, so this pages. */
+async function countChoice(
+  store: VoteStore,
+  channelId: string,
+  takeTs: string,
+  choice: VoteChoice,
+): Promise<number> {
+  const prefix = `${baseKey(channelId, takeTs)}:${choice}:`;
+  let total = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await store.list(cursor ? { prefix, cursor } : { prefix });
+    total += page.keys.length;
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return total;
+}
+
+async function countRealVotes(
+  store: VoteStore,
+  channelId: string,
+  takeTs: string,
+): Promise<VoteTally> {
+  const [up, mid, down] = await Promise.all(
+    VOTE_CHOICES.map((choice) => countChoice(store, channelId, takeTs, choice)),
+  );
+  return { up, mid, down };
+}
+
+/**
+ * Manual corrections live next to the votes, as an OFFSET per choice rather
+ * than an absolute number. An admin who sets "up" to 40 when 3 people really
+ * clicked it stores +37, so later real clicks still move the count and the
+ * number on the poll stays believable. Clamped at zero when applying, because
+ * a negative count is worse than an inaccurate one.
+ */
+export async function getVoteAdjustments(
+  store: VoteStore | undefined,
+  channelId: string,
+  takeTs: string,
+): Promise<VoteTally> {
+  if (!store) return emptyTally();
+
+  const raw = await store.get(adjustKey(channelId, takeTs));
+  if (raw === null) return emptyTally();
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<VoteChoice, unknown>>;
+    const pick = (choice: VoteChoice): number => {
+      const value = parsed[choice];
+      return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : 0;
+    };
+    const result = { up: pick("up"), mid: pick("mid"), down: pick("down") };
+    return result.up === 0 && result.mid === 0 && result.down === 0 ? emptyTally() : result;
+  } catch (error) {
+    console.error("stored vote adjustment is invalid", {
+      channel: channelId,
+      pollTs: takeTs,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return emptyTally();
+  }
+}
+
+function addTallies(real: VoteTally, adjustments: VoteTally): VoteTally {
+  return {
+    up: Math.max(0, real.up + adjustments.up),
+    mid: Math.max(0, real.mid + adjustments.mid),
+    down: Math.max(0, real.down + adjustments.down),
+  };
+}
+
+/**
+ * Counts every vote on one take, manual corrections included. This is the
+ * number the poll shows, so every caller gets the edited count for free.
+ */
 export async function tallyVotes(
   store: VoteStore | undefined,
   channelId: string,
@@ -94,20 +174,46 @@ export async function tallyVotes(
 ): Promise<VoteTally> {
   if (!store) return emptyTally();
 
-  const count = async (choice: VoteChoice): Promise<number> => {
-    const prefix = `${baseKey(channelId, takeTs)}:${choice}:`;
-    let total = 0;
-    let cursor: string | undefined;
-    do {
-      const page = await store.list(cursor ? { prefix, cursor } : { prefix });
-      total += page.keys.length;
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
-    return total;
-  };
+  const [real, adjustments] = await Promise.all([
+    countRealVotes(store, channelId, takeTs),
+    getVoteAdjustments(store, channelId, takeTs),
+  ]);
+  return addTallies(real, adjustments);
+}
 
-  const [up, mid, down] = await Promise.all(VOTE_CHOICES.map(count));
-  return { up, mid, down };
+/**
+ * Sets the displayed count for one choice, by storing whatever offset that
+ * takes against the real votes. Returns the resulting full tally.
+ */
+export async function setVoteCount(
+  store: VoteStore,
+  channelId: string,
+  takeTs: string,
+  choice: VoteChoice,
+  target: number,
+): Promise<VoteTally> {
+  const [real, adjustments] = await Promise.all([
+    countRealVotes(store, channelId, takeTs),
+    getVoteAdjustments(store, channelId, takeTs),
+  ]);
+
+  adjustments[choice] = Math.trunc(target) - real[choice];
+
+  if (adjustments.up === 0 && adjustments.mid === 0 && adjustments.down === 0) {
+    await clearVoteAdjustments(store, channelId, takeTs);
+    return real;
+  }
+
+  await store.put(adjustKey(channelId, takeTs), JSON.stringify(adjustments));
+  return addTallies(real, adjustments);
+}
+
+export async function clearVoteAdjustments(
+  store: VoteStore,
+  channelId: string,
+  takeTs: string,
+): Promise<void> {
+  await store.delete(adjustKey(channelId, takeTs));
 }
 
 export async function resetVotes(
@@ -122,4 +228,6 @@ export async function resetVotes(
     await Promise.all(page.keys.map(({ name }) => store.delete(name)));
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
+  // A reset is meant to leave an empty poll, so the manual corrections go too.
+  await clearVoteAdjustments(store, channelId, takeTs);
 }
