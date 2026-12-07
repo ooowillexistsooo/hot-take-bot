@@ -13,6 +13,12 @@ import {
   isChannelLocked,
   lockSubcommand,
 } from "./lock";
+import {
+  handleOptCommand,
+  isOptedOut,
+  noteSkippedTake,
+  optSubcommand,
+} from "./optout";
 import { postHotTakePoll, refreshChannelAnchor } from "./polls";
 import { handleMessageShortcut, isShortcutPayload, replyToShortcut, type MessageShortcutPayload } from "./shortcuts";
 import {
@@ -265,6 +271,17 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
       try {
         if (question) {
+          // Someone who opted out keeps their message: no poll, no counts, no
+          // buttons. They get one quiet note a day so this does not read as a bug.
+          if (await isOptedOut(env.VOTES, submitterId)) {
+            console.log("hot take left alone: submitter opted out", {
+              channel: channelId,
+              submitter: submitterId,
+            });
+            await noteSkippedTake(env, channelId, submitterId);
+            return;
+          }
+
           await queueTake(env, {
             channelId,
             question,
@@ -316,7 +333,14 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   if (command === "/hottake") {
     const lockText = lockSubcommand(text);
     if (lockText !== null) return handleLockCommand(env, params, lockText);
+
+    // Opting out is about the person, not the channel, so it answers before the
+    // allowlist does. Someone in a channel the bot was never enabled in should
+    // still be able to say "do not read my messages".
+    const optText = optSubcommand(text);
+    if (optText !== null) return handleOptCommand(env, params, optText);
   }
+  if (command === "/hottake-opt") return handleOptCommand(env, params, text);
 
   const channel = params.get("channel_id");
 
@@ -335,7 +359,7 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
 
   if (text.length === 0) {
     return ephemeral(
-      "Usage: `/hottake <your hot take>` - give me something to vote on. `/hottake hof` is the hall of fame.",
+      "Usage: `/hottake <your hot take>` - give me something to vote on. `/hottake hof` is the hall of fame, and `/hottake opt out` stops the bot reading your takes.",
     );
   }
 
