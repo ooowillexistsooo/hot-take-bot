@@ -190,6 +190,7 @@ function adminHelp(): string {
     "`/hottake-admin votes <up|mid|down> <number> <message link or timestamp>` - set a vote count by hand",
     "`/hottake-admin vote <message link>` - add a vote to a take the bot missed",
     "`/hottake-admin delete <message link or timestamp>` - delete a bot poll",
+    "`/hottake-admin say <message>` - post a message as the bot (optionally start with <#channel>)",
     "`/hottake-admin admins [add|remove @person]` - manage admins",
     "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
@@ -545,10 +546,17 @@ export async function handleAdminCommand(
   ctx: ExecutionContext,
   text: string,
 ): Promise<Response> {
-  const access = await requireAdmin(env, params);
-  if (isResponse(access)) return access;
   const [actionRaw, ...rest] = text.trim().split(/\s+/);
   const action = (actionRaw ?? "").toLowerCase();
+
+  // Saying something as the bot works in any channel the bot can post in, not
+  // only the channels enabled for hot takes, so it checks admin access first.
+  if (action === "say") {
+    return handleSayMessage(env, params, ctx, text.replace(/^\S+\s*/, ""));
+  }
+
+  const access = await requireAdmin(env, params);
+  if (isResponse(access)) return access;
 
   if (action.length === 0 || action === "help") return ephemeral(adminHelp());
   if (action === "admins") return manageAdmins(env, rest.join(" "));
@@ -615,6 +623,55 @@ export async function handleAdminCommand(
   return deferAdminOperation(params, ctx, `Poll ${action}`, () =>
     runPollAction(env, action, reference),
   );
+}
+
+const SAY_CHANNEL_MENTION = /^<#([A-Z0-9]+)(?:\|[^>]*)?>$/i;
+const SAY_CHANNEL_ID = /^[CG][A-Z0-9]+$/i;
+
+/** `/hottake-admin say <message>` or `/hottake-admin say <#channel> <message>`. */
+export async function handleSayMessage(
+  env: AdminEnv,
+  params: URLSearchParams,
+  ctx: ExecutionContext,
+  text: string,
+): Promise<Response> {
+  const access = await requireAdmin(env, params, false);
+  if (isResponse(access)) return access;
+
+  const body = text.trim();
+  if (body.length === 0) {
+    return ephemeral(
+      "Usage: `/hottake-admin say <message>` or `/hottake-admin say <#channel> <message>`.",
+    );
+  }
+
+  let targetChannel = access.channel;
+  let message = body;
+  const first = body.split(/\s+/)[0] ?? "";
+  const channelMatch = SAY_CHANNEL_MENTION.exec(first) ?? null;
+  const rawChannelId = SAY_CHANNEL_ID.test(first) ? first.toUpperCase() : null;
+  const mentionedChannel = channelMatch?.[1]?.toUpperCase() ?? rawChannelId;
+  if (mentionedChannel) {
+    targetChannel = mentionedChannel;
+    message = body.slice(first.length).trim();
+  }
+
+  if (!targetChannel) {
+    return ephemeral(
+      ":warning: Slack did not say which channel this came from. Run the command in a channel, or start the message with `<#channel>`.",
+    );
+  }
+  if (message.length === 0) {
+    return ephemeral("What should the bot say? Usage: `/hottake-admin say <message>`.");
+  }
+
+  return deferAdminOperation(params, ctx, "Posting as the bot", async () => {
+    await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
+      channel: targetChannel,
+      text: message,
+    });
+    return `:white_check_mark: Posted as the bot in <#${targetChannel}>.`;
+  });
 }
 
 export async function handleAnchorCommand(
