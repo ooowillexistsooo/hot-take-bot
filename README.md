@@ -8,7 +8,7 @@ hot take: tabs are better than spaces
 ```
 
 The bot replies in the thread of the message it saw, with the take, an
-:upvote: / :midvote: / :downvote: count line and three buttons, all in one
+:upvote: / :updownvote: / :downvote: count line and three buttons, all in one
 message. Replying instead of posting again keeps the channel readable: the words
 are already there. A click repaints the counts in place. Clicking the same button
 again removes your vote, clicking either of the other two switches it, and each
