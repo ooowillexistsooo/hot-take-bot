@@ -2,17 +2,16 @@ import type { VoteChoice, VoteTally } from "./votes";
 
 /**
  * Workspace emoji names (no colons). These must exist in the Slack workspace:
- * Hack Club has :upvote: and :downvote: as custom emoji, and :updownvote: is a
- * double arrow (orange up over a lavender down), which reads as "both ways" for
- * mid. It replaced :neutral_face:, whose flat blank look made "mid" read like a
- * jab instead of the middle option.
+ * Hack Club has :upvote: and :downvote: as custom emoji, and :midvote: is the
+ * purple up/down arrow, which reads as "both ways" for mid. It replaced
+ * :updownvote:, which itself replaced :neutral_face:.
  *
  * They render in mrkdwn text, NOT inside button labels: Slack only draws emoji
  * images in message text, so button labels stay as words.
  */
 export const VOTE_EMOJI: Record<VoteChoice, string> = {
   up: "upvote",
-  mid: "updownvote",
+  mid: "midvote",
   down: "downvote",
 };
 
