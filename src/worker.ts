@@ -3,6 +3,7 @@ import {
   handleAdminCommand,
   handleAnchorCommand,
   handleJoinCommand,
+  handleReplyMessage,
   handleSayMessage,
 } from "./admins";
 import { getAllowedChannels, isAllowedChannel } from "./channels";
@@ -324,6 +325,7 @@ async function handleCommand(request: Request, env: Env, ctx: ExecutionContext):
   if (command === "/hottake-reviewers") return handleReviewersCommand(env, params, text);
   if (command === "/hottake-admin") return handleAdminCommand(env, params, ctx, text);
   if (command === "/hottake-say") return handleSayMessage(env, params, ctx, text);
+  if (command === "/hottake-reply") return handleReplyMessage(env, params, ctx, text);
   if (command === "/hottake-anchor") return handleAnchorCommand(env, params, ctx, text);
   if (command === "/hottake-join") return handleJoinCommand(env, params, ctx);
 

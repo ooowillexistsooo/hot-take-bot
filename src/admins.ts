@@ -191,6 +191,7 @@ function adminHelp(): string {
     "`/hottake-admin vote <message link>` - add a vote to a take the bot missed",
     "`/hottake-admin delete <message link or timestamp>` - delete a bot poll",
     "`/hottake-admin say <message>` - post a message as the bot (optionally start with <#channel>)",
+    "`/hottake-admin reply <message link or timestamp> <message>` - reply in a thread as the bot",
     "`/hottake-admin admins [add|remove @person]` - manage admins",
     "`/hottake-join` - join and enable the current public channel for testing",
     "`/hottake-anchor <text|off>` - set or remove this channel's anchor",
@@ -554,6 +555,9 @@ export async function handleAdminCommand(
   if (action === "say") {
     return handleSayMessage(env, params, ctx, text.replace(/^\S+\s*/, ""));
   }
+  if (action === "reply") {
+    return handleReplyMessage(env, params, ctx, text.replace(/^\S+\s*/, ""));
+  }
 
   const access = await requireAdmin(env, params);
   if (isResponse(access)) return access;
@@ -671,6 +675,62 @@ export async function handleSayMessage(
       text: message,
     });
     return `:white_check_mark: Posted as the bot in <#${targetChannel}>.`;
+  });
+}
+
+function threadRootFromToken(token: string): string | null {
+  const raw = token.replace(/[<>]/g, "").split("|")[0] ?? "";
+  try {
+    const url = new URL(raw);
+    return timestampFrom(url.searchParams.get("thread_ts"));
+  } catch {
+    return null;
+  }
+}
+
+/** `/hottake-admin reply <message link or timestamp> <message>`. */
+export async function handleReplyMessage(
+  env: AdminEnv,
+  params: URLSearchParams,
+  ctx: ExecutionContext,
+  text: string,
+): Promise<Response> {
+  const access = await requireAdmin(env, params, false);
+  if (isResponse(access)) return access;
+
+  const body = text.trim();
+  if (body.length === 0) {
+    return ephemeral(
+      "Usage: `/hottake-admin reply <message link or timestamp> <message>` - right click the message and copy its link.",
+    );
+  }
+
+  const first = body.split(/\s+/)[0] ?? "";
+  const reference = parsePollReference(first, access.channel);
+  if (!reference) {
+    return ephemeral(
+      "Which message? Paste its link or timestamp first: `/hottake-admin reply <message link or timestamp> <message>`. Right click the message, copy its link.",
+    );
+  }
+  // A link copied from inside a thread carries the parent's ts; replying with
+  // that keeps the bot's message in the same thread instead of starting one off
+  // the reply itself.
+  const threadRoot = threadRootFromToken(first);
+  if (threadRoot) reference.ts = threadRoot;
+  const message = body.slice(first.length).trim();
+  if (message.length === 0) {
+    return ephemeral(
+      "What should the bot reply? Usage: `/hottake-admin reply <message link or timestamp> <message>`.",
+    );
+  }
+
+  return deferAdminOperation(params, ctx, "Replying as the bot", async () => {
+    await slackApi("chat.postMessage", env.SLACK_BOT_TOKEN, {
+      channel: reference.channel,
+      thread_ts: reference.ts,
+      text: message,
+    });
+    return `:white_check_mark: Replied as the bot in <#${reference.channel}>.`;
   });
 }
 
