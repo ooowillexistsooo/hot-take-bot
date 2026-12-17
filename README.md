@@ -141,9 +141,10 @@ its Slack message link or timestamp:
 /hottake-admin votes <up|mid|down> <number> <message link or timestamp>
 /hottake-admin delete <message link or timestamp>
 /hottake-admin say <message>                 post a message as the bot (optionally start with <#channel>)
+/hottake-admin reply <message link or timestamp> <message>
 ```
 
-`say` posts whatever follows as the bot in the current channel, or in a mentioned channel when the message starts with `<#channel>`. It is admin-only and works in any channel the bot can post in. `/hottake-say <message>` works too if you register that command; `/hottake-admin say` needs no extra setup.
+`say` posts whatever follows as the bot in the current channel, or in a mentioned channel when the message starts with `<#channel>`. It is admin-only and works in any channel the bot can post in. `reply` posts the message as a threaded reply to the linked message (or a timestamp in the current channel). `/hottake-say` and `/hottake-reply` work too if you register those commands; the `/hottake-admin` forms need no extra setup.
 
 These commands only affect polls the bot has tracked since this version was
 deployed; they cannot delete a user's original message. Close disables voting
