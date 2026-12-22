@@ -40,6 +40,7 @@ import {
   saveReviewers,
 } from "./reviewers";
 import { slackApi } from "./slack";
+import { takeFromText } from "./takes";
 import { verifySlackRequest } from "./verify";
 
 export interface Env {
@@ -68,9 +69,6 @@ export interface Env {
    */
   SLACK_ADMIN_TOKEN?: string;
 }
-
-/** "hot take: <question>" per line, case insensitive. */
-const HOT_TAKE_PATTERN = /^\s*hot\s+take\s*:\s*(.+)$/i;
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -248,8 +246,11 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
   const channelId = event.channel;
   const messageText = typeof event.text === "string" ? event.text : "";
-  const match = HOT_TAKE_PATTERN.exec(messageText);
-  const question = match?.[1].trim();
+  // Same parser the hall of fame and the admin tools use, so a take that spans
+  // more than one line is read the same everywhere. Poll messages are skipped
+  // here: they are the bot's own posts and carry a trailing count line.
+  const typed = takeFromText(messageText);
+  const question = typed?.kind === "hot-take" ? typed.take : undefined;
   const sourceTs = typeof event.ts === "string" && event.ts.length > 0 ? event.ts : undefined;
   const submitterId = typeof event.user === "string" ? event.user : "unknown";
 
@@ -262,7 +263,7 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
 
       const allowed = await getAllowedChannels(env.VOTES, env.ALLOWED_CHANNELS);
       if (!isAllowedChannel(allowed, channelId)) {
-        if (match) {
+        if (question) {
           console.warn("hot take ignored: channel not in ALLOWED_CHANNELS", {
             channel: channelId,
             allowed: [...allowed],
