@@ -14,6 +14,7 @@ import {
   refreshTrackedPoll,
   setPollClosed,
   truncateQuestion,
+  type TrackedPoll,
 } from "./polls";
 import type { ReviewStore } from "./review";
 import { mentionList, parseReviewerInput, splitIds } from "./reviewers";
@@ -365,6 +366,35 @@ export function parseVoteCountEdit(tokens: string[]): {
   return { choice, count, rest };
 }
 
+/**
+ * Finds the poll an admin pointed at. The link is often the take's own message
+ * rather than the bot's reply under it, since the take is what is visible in
+ * the channel, so a message without its own poll record is checked for a poll
+ * reply that has one.
+ */
+async function findTrackedPoll(
+  env: AdminEnv,
+  reference: PollReference,
+): Promise<TrackedPoll | null> {
+  if (!env.VOTES) return null;
+
+  const direct = await getTrackedPoll(env.VOTES, reference.channel, reference.ts);
+  if (direct) return direct;
+
+  try {
+    const reply = await findPollReply(env.SLACK_BOT_TOKEN, reference);
+    if (!reply?.ts) return null;
+    return await getTrackedPoll(env.VOTES, reference.channel, reply.ts);
+  } catch (error) {
+    console.warn("could not look for a poll under that message", {
+      channel: reference.channel,
+      messageTs: reference.ts,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
 async function runVoteCountEdit(
   env: AdminEnv,
   reference: PollReference,
@@ -377,7 +407,7 @@ async function runVoteCountEdit(
   }
   if (!env.VOTES) throw new Error("the VOTES KV namespace is not bound");
 
-  const poll = await getTrackedPoll(env.VOTES, reference.channel, reference.ts);
+  const poll = await findTrackedPoll(env, reference);
   if (!poll) throw new Error("this is not a tracked bot poll, or its poll record is missing");
 
   const tally = await setVoteCount(env.VOTES, poll.channel, poll.ts, choice, count);
@@ -400,7 +430,7 @@ async function runPollAction(
   }
   if (!env.VOTES) throw new Error("the VOTES KV namespace is not bound");
 
-  const poll = await getTrackedPoll(env.VOTES, reference.channel, reference.ts);
+  const poll = await findTrackedPoll(env, reference);
   if (!poll) throw new Error("this is not a tracked bot poll, or its poll record is missing");
 
   if (action === "delete") {
@@ -515,10 +545,9 @@ async function runManualVote(env: AdminEnv, reference: PollReference): Promise<s
   }
 
   const message = await readMessage(env.SLACK_BOT_TOKEN, reference);
-  if (message.take) {
-    throw new Error(
-      "the bot already read that post as a take, so it should have its own vote. If it did not, the channel was probably not enabled when it was posted",
-    );
+
+  if (message.kind === "poll") {
+    throw new Error("that message is already a bot poll, so it does not need another vote");
   }
 
   const existing = await findPollReply(env.SLACK_BOT_TOKEN, reference);
@@ -526,9 +555,13 @@ async function runManualVote(env: AdminEnv, reference: PollReference): Promise<s
     throw new Error("that message already has a vote under it");
   }
 
+  // A post that reads as a take would normally have its own poll by now; if it
+  // has none the bot missed it (posted while the channel was off, or a take the
+  // event handler did not read), which is exactly what this command is for.
+  // The "hot take:" prefix is dropped so the poll reads like an automatic one.
   // The poll message line is the fallback text, so pasting the take in keeps
   // the vote readable in a client that cannot render blocks.
-  const question = truncateQuestion(message.text.replace(/\s+/g, " ").trim());
+  const question = truncateQuestion((message.take ?? message.text).replace(/\s+/g, " ").trim());
   if (question.length === 0) throw new Error("that message has no text to vote on");
 
   const poll = await postHotTakePoll(
